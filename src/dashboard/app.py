@@ -6,6 +6,10 @@ expected file, schedule) with a button per client to start acquisition.
 The sidebar lets the analyst onboard a new client, which is stored in SQLite
 (see database.py).
 
+Start acquisition copies the client's files from source/<client>/ into
+landing/<client>/raw/ (files that fail the checks go to failed/) and shows
+the outcome under the client's row (see acquisition.py).
+
 Onboarding a client also creates landing/<client-name-slug>/{raw,processed,failed}
 (see landing.py).
 
@@ -18,8 +22,10 @@ from datetime import datetime, time
 
 import streamlit as st
 
+import acquisition
 import database
 import landing
+from acquisition import AcquisitionError, AcquisitionResult
 
 logger = logging.getLogger(__name__)
 
@@ -50,19 +56,25 @@ if "show_add_form" not in st.session_state:
     st.session_state.show_add_form = False
 if "flash" not in st.session_state:
     st.session_state.flash = None
+if "acq_results" not in st.session_state:
+    st.session_state.acq_results = {}   # client id -> AcquisitionResult, or an error message (str)
+if "acq_focus" not in st.session_state:
+    st.session_state.acq_focus = None   # client whose results panel opens automatically
 
 
 # --------------------------------------------------------------------------
-# Action  (plug your real acquisition logic in here)
+# Action
 # --------------------------------------------------------------------------
-def initiate_acquisition(client: dict) -> None:
-    """Start the data acquisition for one client.
+def initiate_acquisition(client: dict) -> AcquisitionResult:
+    """Acquire the client's files from the source folder into landing/<client>/raw/.
 
-    TODO: connect to SharePoint (e.g. Microsoft Graph / Office365-REST client),
-    locate `client["file"]` in `client["site"]` / `client["folder"]`, and
-    trigger the extraction pipeline.
+    Files that fail validation go to landing/<client>/failed/ instead.
+    Raises AcquisitionError if the acquisition can't run at all.
+
+    NOTE: the source is a shared folder (source/<client>/) for now;
+    SharePoint will replace it later.
     """
-    pass
+    return acquisition.acquire(client)
 
 
 # --------------------------------------------------------------------------
@@ -197,6 +209,29 @@ st.markdown(
         background: #F1F5F9; color: var(--ink); border-color: #CBD5E1;
     }
 
+    /* ---- Client filter ---- */
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div { border-radius: 8px; background: var(--surface); }
+
+    /* ---- Acquisition results (inside a client row) ---- */
+    div[data-testid="stExpander"] { border: none; background: transparent; margin-top: 0.15rem; }
+    div[data-testid="stExpander"] details { border: none; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
+    div[data-testid="stExpander"] summary { padding: 0.65rem 0.25rem 0.35rem 0.25rem; }
+    div[data-testid="stExpander"] summary p { font-size: 0.85rem; color: var(--muted); }
+    div[data-testid="stExpander"] div[data-testid="stExpanderDetails"] { padding: 0 0.25rem 0.4rem 0.25rem; }
+
+    .res-row {
+        display: grid; grid-template-columns: minmax(0, 3.2fr) 1.3fr minmax(0, 4fr);
+        gap: 0.9rem; align-items: center; padding: 0.5rem 0; border-top: 1px solid var(--line);
+    }
+    .res-file { font-family: 'IBM Plex Mono', monospace; font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .res-detail { color: var(--muted); font-size: 0.85rem; }
+    .res-source { color: var(--muted); font-size: 0.8rem; padding: 0.1rem 0 0.4rem 0; }
+    .pill { display: inline-block; width: fit-content; font-size: 0.75rem; font-weight: 500; padding: 0.15rem 0.6rem; border-radius: 999px; }
+    .pill-transferred { background: #E7F6EC; color: #157F3B; }
+    .pill-failed      { background: #FDECEC; color: #B42318; }
+    .pill-skipped     { background: #EEF1F5; color: #475467; }
+    .res-failed-detail { color: #B42318; }
+
     /* Align widgets vertically with the text cells */
     div[data-testid="stHorizontalBlock"] { align-items: center; }
     </style>
@@ -307,6 +342,15 @@ with right:
 st.markdown('<hr class="header-rule">', unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
+# Client filter
+# --------------------------------------------------------------------------
+filter_col, _ = st.columns([3, 9])
+selected = filter_col.selectbox(
+    "Client", ["All clients", *[c["name"] for c in clients]], label_visibility="collapsed"
+)
+visible_clients = clients if selected == "All clients" else [c for c in clients if c["name"] == selected]
+
+# --------------------------------------------------------------------------
 # Table header
 # --------------------------------------------------------------------------
 COLS = [2.3, 3.5, 3.4, 1.9, 1.9]
@@ -315,9 +359,49 @@ for col, label in zip(heads, ["Client", "Source location", "Expected file", "Ext
     col.markdown(f'<div class="col-head">{label}</div>', unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
+# Results panel
+# --------------------------------------------------------------------------
+STATUS_LABEL = {
+    acquisition.TRANSFERRED: "Transferred",
+    acquisition.FAILED: "Failed",
+    acquisition.SKIPPED: "Skipped",
+}
+
+
+def render_results(client: dict, outcome) -> None:
+    """Show the outcome of the client's last acquisition, inside its row."""
+    if isinstance(outcome, str):   # the run couldn't start
+        st.error(outcome, icon="⚠️")
+        return
+
+    transferred = outcome.count(acquisition.TRANSFERRED)
+    failed = outcome.count(acquisition.FAILED)
+    skipped = outcome.count(acquisition.SKIPPED)
+
+    label = f"Last run at {outcome.ran_at.strftime('%I:%M %p')}  ·  {transferred} transferred  ·  {failed} failed"
+    if skipped:
+        label += f"  ·  {skipped} skipped"
+
+    with st.expander(label, expanded=st.session_state.acq_focus == client["id"]):
+        rows = "".join(
+            f"""
+            <div class="res-row">
+                <div class="res-file" title="{html.escape(f.name)}">{html.escape(f.name)}</div>
+                <div><span class="pill pill-{f.status}">{STATUS_LABEL[f.status]}</span></div>
+                <div class="res-detail{' res-failed-detail' if f.status == acquisition.FAILED else ''}">{html.escape(f.detail)}</div>
+            </div>"""
+            for f in outcome.files
+        )
+        st.markdown(
+            f'<div class="res-source">Source: {html.escape(outcome.source)}/</div>{rows}',
+            unsafe_allow_html=True,
+        )
+
+
+# --------------------------------------------------------------------------
 # Client rows
 # --------------------------------------------------------------------------
-for client in clients:
+for client in visible_clients:
     initials = html.escape("".join(w[0] for w in client["name"].split()[:2]).upper())
     name = html.escape(client["name"])
     site = html.escape(client["site"])
@@ -369,5 +453,24 @@ for client in clients:
         )
 
         if c_action.button("Start acquisition", key=f"acq_{client['id']}", type="primary"):
-            initiate_acquisition(client)
-            st.toast(f"Acquisition started for {client['name']}", icon="✅")
+            st.session_state.acq_focus = client["id"]
+            try:
+                with st.spinner(f"Acquiring files for {client['name']}…"):
+                    outcome = initiate_acquisition(client)
+            except AcquisitionError as exc:
+                st.session_state.acq_results[client["id"]] = str(exc)
+                st.toast(f"{client['name']}: acquisition could not run", icon="⚠️")
+            except Exception:
+                logger.exception("Acquisition failed for client %s", client["id"])
+                st.session_state.acq_results[client["id"]] = "Something unexpected went wrong. Check the logs."
+                st.toast(f"{client['name']}: acquisition failed", icon="⚠️")
+            else:
+                st.session_state.acq_results[client["id"]] = outcome
+                n_ok, n_bad = outcome.count(acquisition.TRANSFERRED), outcome.count(acquisition.FAILED)
+                st.toast(
+                    f"{client['name']}: {n_ok} transferred" + (f", {n_bad} failed" if n_bad else ""),
+                    icon="⚠️" if n_bad else "✅",
+                )
+
+        if client["id"] in st.session_state.acq_results:
+            render_results(client, st.session_state.acq_results[client["id"]])

@@ -23,8 +23,13 @@ def client_dir(folder_name: str) -> Path:
     return LANDING_DIR / folder_name
 
 
+def subfolder(folder_name: str, name: str) -> Path:
+    """landing/<folder_name>/<name>, where name is raw, processed or failed."""
+    return client_dir(folder_name) / name
+
+
 def raw_dir(folder_name: str) -> Path:
-    return client_dir(folder_name) / "raw"
+    return subfolder(folder_name, "raw")
 
 
 def create_client_folders(folder_name: str) -> Path:
