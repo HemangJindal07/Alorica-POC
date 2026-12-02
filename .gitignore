@@ -1,0 +1,15 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local SQLite database (created automatically on first run)
+data/*.db
+data/*.db-journal
+
+# Landing-zone data (client folders are created at runtime)
+landing/*
+!landing/.gitkeep
