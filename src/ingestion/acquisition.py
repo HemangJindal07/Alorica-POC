@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-import landing
-from database import PROJECT_ROOT, slugify
+from . import landing
+from .database import PROJECT_ROOT, slugify
 
 SOURCE_DIR = PROJECT_ROOT / "source"
 

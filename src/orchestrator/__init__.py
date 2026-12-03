@@ -1,0 +1,1 @@
+"""Rule-based orchestrator: runs client acquisitions automatically at their scheduled time."""

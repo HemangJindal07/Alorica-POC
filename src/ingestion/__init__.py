@@ -1,0 +1,1 @@
+"""Shared ingestion core, used by both the dashboard and the orchestrator."""

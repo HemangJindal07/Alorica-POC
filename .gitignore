@@ -9,6 +9,8 @@ __pycache__/
 # Local SQLite database (created automatically on first run)
 data/*.db
 data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 
 # Landing-zone data (client folders are created at runtime)
 landing/*

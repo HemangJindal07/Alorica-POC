@@ -13,7 +13,7 @@ database.slugify), e.g. "northwind-traders":
 
 from pathlib import Path
 
-from database import PROJECT_ROOT
+from .database import PROJECT_ROOT
 
 LANDING_DIR = PROJECT_ROOT / "landing"
 SUBFOLDERS = ("raw", "processed", "failed")

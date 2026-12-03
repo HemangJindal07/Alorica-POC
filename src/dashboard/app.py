@@ -1,31 +1,32 @@
 """
 Data Acquisition Dashboard
 --------------------------
-Shows the client files scheduled for extraction (client, SharePoint source,
-expected file, schedule) with a button per client to start acquisition.
-The sidebar lets the analyst onboard a new client, which is stored in SQLite
-(see database.py).
+Shows the clients scheduled for extraction (client, source, expected file,
+schedule), whether each one runs automatically, and what its last run did.
 
-Start acquisition copies the client's files from source/<client>/ into
-landing/<client>/raw/ (files that fail the checks go to failed/) and shows
-the outcome under the client's row (see acquisition.py).
+Two ways to acquire a client's files, both through ingestion.service.run_feed:
+  * automatically  - the orchestrator (src/orchestrator/main.py) runs the client at its scheduled time
+  * manually       - the analyst clicks "Start acquisition"
 
-Onboarding a client also creates landing/<client-name-slug>/{raw,processed,failed}
-(see landing.py).
+Files are copied from source/<client>/ into landing/<client>/raw/ (files that
+fail the checks go to failed/). Every run is recorded in the database and the
+latest one is shown under the client's row.
 
 Run from the project root:  streamlit run src/dashboard/app.py
+(and, in a second terminal, the scheduler:  python src/orchestrator/main.py)
 """
 
 import html
 import logging
-from datetime import datetime, time
+import sys
+from datetime import datetime, time, timezone
+from pathlib import Path
 
 import streamlit as st
 
-import acquisition
-import database
-import landing
-from acquisition import AcquisitionError, AcquisitionResult
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # makes the `ingestion` package importable
+
+from ingestion import acquisition, database, landing, schedule, service  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -50,31 +51,27 @@ for _client in clients:
     landing.create_client_folders(_client["folder_name"])
 
 FREQUENCIES = ["Daily", "Weekly", "Monthly"]
+SCHEDULER_ALIVE_SECONDS = 120   # the orchestrator counts as running if it checked in this recently
+AUTO_REFRESH_SECONDS = 10       # how often the page checks for runs started by the orchestrator
 
-# UI state only (the client list itself now lives in the database)
-if "show_add_form" not in st.session_state:
-    st.session_state.show_add_form = False
-if "flash" not in st.session_state:
-    st.session_state.flash = None
-if "acq_results" not in st.session_state:
-    st.session_state.acq_results = {}   # client id -> AcquisitionResult, or an error message (str)
-if "acq_focus" not in st.session_state:
-    st.session_state.acq_focus = None   # client whose results panel opens automatically
+# UI state only (clients and runs live in the database)
+for _key, _default in (("show_add_form", False), ("flash", None), ("form_error", None), ("acq_focus", None)):
+    if _key not in st.session_state:
+        st.session_state[_key] = _default
 
 
 # --------------------------------------------------------------------------
 # Action
 # --------------------------------------------------------------------------
-def initiate_acquisition(client: dict) -> AcquisitionResult:
-    """Acquire the client's files from the source folder into landing/<client>/raw/.
+def initiate_acquisition(client: dict) -> dict:
+    """Manual trigger: acquire the client's files now.
 
-    Files that fail validation go to landing/<client>/failed/ instead.
-    Raises AcquisitionError if the acquisition can't run at all.
-
-    NOTE: the source is a shared folder (source/<client>/) for now;
-    SharePoint will replace it later.
+    This is the same code path the orchestrator uses for scheduled runs, so a
+    manual run is recorded in the run history just like an automatic one.
+    Raises service.RunInProgressError if the client is already running.
+    Returns the finished run (a dict from the runs table).
     """
-    return acquisition.acquire(client)
+    return service.run_feed(client, service.MANUAL)
 
 
 # --------------------------------------------------------------------------
@@ -232,6 +229,19 @@ st.markdown(
     .pill-skipped     { background: #EEF1F5; color: #475467; }
     .res-failed-detail { color: #B42318; }
 
+    /* ---- Schedule / auto-run ---- */
+    .cell { min-width: 0; }
+    .source-top .src-text { overflow: hidden; text-overflow: ellipsis; }
+    .sched-next { color: var(--muted); font-size: 0.82rem; margin-top: 0.15rem; }
+    .sched-next.off { color: #98A2B3; }
+
+    /* ---- Scheduler status (sidebar) ---- */
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.45rem; }
+    .dot-on  { background: #12B76A; }
+    .dot-off { background: #F04438; }
+    .side-hint { color: var(--muted); font-size: 0.78rem; line-height: 1.4; margin-top: 0.2rem; }
+    .side-hint code { font-size: 0.75rem; }
+
     /* Align widgets vertically with the text cells */
     div[data-testid="stHorizontalBlock"] { align-items: center; }
     </style>
@@ -242,20 +252,28 @@ st.markdown(
 # --------------------------------------------------------------------------
 # Sidebar: add client
 # --------------------------------------------------------------------------
-def add_client(name, site, folder, file, frequency, run_time) -> "str | None":
-    """Validate and save a new client. Returns an error message or None."""
-    name, site, folder, file = (v.strip() for v in (name, site, folder, file))
+def save_client() -> None:
+    """'Save client' callback: validate, store in the database and create the landing folders."""
+    ss = st.session_state
+    name, site, folder, file = (ss[k].strip() for k in ("f_name", "f_site", "f_folder", "f_file"))
+    frequency = ss["f_freq"]
 
     if not all([name, site, folder, file]):
-        return "Fill in the client name, SharePoint site, folder path and expected file."
+        ss.form_error = "Fill in the client name, SharePoint site, folder path and expected file."
+        return
 
+    run_day = {"Weekly": ss.get("f_day_weekly"), "Monthly": ss.get("f_day_monthly")}.get(frequency)
     try:
-        folder_name = database.add_client(name, site, folder, file, frequency, run_time.strftime("%H:%M"))
+        folder_name = database.add_client(
+            name, site, folder, file, frequency, ss["f_time"].strftime("%H:%M"), run_day, ss["f_auto"]
+        )
     except database.ClientExistsError:
-        return f"A client named “{name}” already exists."
+        ss.form_error = f"A client named “{name}” already exists."
+        return
     except Exception:
         logger.exception("Could not save client %s", name)
-        return "Couldn't save the client to the database. Check the logs and try again."
+        ss.form_error = "Couldn't save the client to the database. Check the logs and try again."
+        return
 
     # landing/<folder_name>/{raw,processed,failed}
     try:
@@ -263,7 +281,24 @@ def add_client(name, site, folder, file, frequency, run_time) -> "str | None":
     except OSError:
         # The client is saved; the folders are re-created on the next run.
         logger.exception("Could not create landing folders for %s", folder_name)
-    return None
+
+    ss.form_error = None
+    ss.flash = f"{name} added to the schedule"
+    ss.show_add_form = False
+
+
+def scheduler_alive() -> bool:
+    seen = database.scheduler_last_seen()
+    return seen is not None and (datetime.now(timezone.utc) - seen).total_seconds() < SCHEDULER_ALIVE_SECONDS
+
+
+def close_form() -> None:
+    st.session_state.show_add_form = False
+    st.session_state.form_error = None
+
+
+def toggle_auto_run(client_id: int) -> None:
+    database.set_auto_run(client_id, st.session_state[f"auto_{client_id}"])
 
 
 with st.sidebar:
@@ -280,37 +315,55 @@ with st.sidebar:
             st.session_state.show_add_form = True
             st.rerun()
     else:
-        st.markdown('<p class="side-form-title">New client</p>', unsafe_allow_html=True)
-        with st.form("add_client_form", clear_on_submit=False, border=False):
-            f_name = st.text_input("Client name", placeholder="e.g. Contoso Ltd.")
-            f_site = st.text_input("SharePoint site", placeholder="e.g. Contoso-DataExchange")
-            f_folder = st.text_input("Folder path", placeholder="e.g. Shared Documents / Outbound")
-            f_file = st.text_input("Expected file", placeholder="e.g. Contoso_Sales_YYYYMMDD.xlsx")
-            f_freq = st.selectbox("Frequency", FREQUENCIES)
-            f_time = st.time_input("Extraction time", value=time(6, 0), step=900)
+        with st.container(border=True):
+            st.markdown('<p class="side-form-title">New client</p>', unsafe_allow_html=True)
+            st.text_input("Client name", key="f_name", placeholder="e.g. Contoso Ltd.")
+            st.text_input("SharePoint site", key="f_site", placeholder="e.g. Contoso-DataExchange")
+            st.text_input("Folder path", key="f_folder", placeholder="e.g. Shared Documents / Outbound")
+            st.text_input("Expected file", key="f_file", placeholder="e.g. Contoso_Sales_YYYYMMDD.xlsx")
 
-            submitted = st.form_submit_button("Save client", type="primary", use_container_width=True)
-            cancelled = st.form_submit_button("Cancel", use_container_width=True, type="secondary")
+            frequency = st.selectbox("Frequency", FREQUENCIES, key="f_freq")
+            if frequency == "Weekly":
+                st.selectbox("Run on", range(7), key="f_day_weekly", format_func=lambda i: schedule.WEEKDAYS[i])
+            elif frequency == "Monthly":
+                st.selectbox(
+                    "Day of month", range(1, 32), key="f_day_monthly",
+                    help="In shorter months the run happens on the last day.",
+                )
+            st.time_input(
+                f"Extraction time ({schedule.timezone_name()})", value=time(6, 0), step=900, key="f_time"
+            )
+            st.checkbox(
+                "Run automatically", value=True, key="f_auto",
+                help="The scheduler acquires this client's files at the time above. "
+                "Turn off for manual-only clients.",
+            )
 
-        if submitted:
-            error = add_client(f_name, f_site, f_folder, f_file, f_freq, f_time)
-            if error:
-                st.error(error)
-            else:
-                st.session_state.flash = f"{f_name.strip()} added to the schedule"
-                st.session_state.show_add_form = False
-                st.rerun()
-        elif cancelled:
-            st.session_state.show_add_form = False
-            st.rerun()
+            if st.session_state.form_error:
+                st.error(st.session_state.form_error)
+
+            st.button("Save client", type="primary", use_container_width=True, on_click=save_client)
+            st.button("Cancel", type="secondary", use_container_width=True, on_click=close_form)
+
+    alive = scheduler_alive()
+    auto_count = sum(1 for c in clients if c["auto_run"])
 
     st.markdown('<hr class="side-rule">', unsafe_allow_html=True)
     st.markdown(
         f"""
         <div class="side-stat"><span>Clients scheduled</span><span><b>{len(clients)}</b></span></div>
+        <div class="side-stat"><span>Auto-run on</span><span><b>{auto_count}</b> of {len(clients)}</span></div>
+        <div class="side-stat"><span>Scheduler</span>
+            <span><span class="status-dot {'dot-on' if alive else 'dot-off'}"></span>{'Running' if alive else 'Offline'}</span></div>
         """,
         unsafe_allow_html=True,
     )
+    if not alive:
+        st.markdown(
+            '<div class="side-hint">Automatic runs need the scheduler. Start it with '
+            "<code>python src/orchestrator/main.py</code></div>",
+            unsafe_allow_html=True,
+        )
 
 if st.session_state.flash:
     st.toast(st.session_state.flash, icon="✅")
@@ -333,7 +386,7 @@ with right:
         f"""
         <div class="header-meta">
             <b>{len(clients)}</b> clients scheduled<br>
-            {datetime.now().strftime("%d %b %Y, %I:%M %p")}
+            {datetime.now(timezone.utc).strftime("%d %b %Y, %I:%M %p")} UTC
         </div>
         """,
         unsafe_allow_html=True,
@@ -353,9 +406,9 @@ visible_clients = clients if selected == "All clients" else [c for c in clients 
 # --------------------------------------------------------------------------
 # Table header
 # --------------------------------------------------------------------------
-COLS = [2.3, 3.5, 3.4, 1.9, 1.9]
+COLS = [2.1, 3.3, 2.9, 2.1, 0.9, 1.9]
 heads = st.columns(COLS)
-for col, label in zip(heads, ["Client", "Source location", "Expected file", "Extraction schedule", "Action"]):
+for col, label in zip(heads, ["Client", "Source location", "Expected file", "Extraction schedule", "Auto-run", "Action"]):
     col.markdown(f'<div class="col-head">{label}</div>', unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
@@ -368,32 +421,46 @@ STATUS_LABEL = {
 }
 
 
-def render_results(client: dict, outcome) -> None:
-    """Show the outcome of the client's last acquisition, inside its row."""
-    if isinstance(outcome, str):   # the run couldn't start
-        st.error(outcome, icon="⚠️")
+def _utc(iso: str) -> str:
+    """'2026-12-02T06:00:00+00:00' -> '02 Dec, 06:00 AM UTC'"""
+    return datetime.fromisoformat(iso).strftime("%d %b, %I:%M %p") + " UTC"
+
+
+def render_results(client: dict, run: dict) -> None:
+    """Show the outcome of the client's latest run (manual or scheduled), inside its row."""
+    who = "Scheduled" if run["trigger"] == service.SCHEDULED else "Manual"
+    status = run["status"]
+
+    if status == "running":
+        st.info(f"{who} run in progress since {_utc(run['started_at'])}…", icon="⏳")
+        return
+    if status == "missed":
+        st.warning(f"The scheduled run for {_utc(run['scheduled_for'])} was missed. {run['message']}", icon="⚠️")
+        return
+    if status == "error":
+        st.error(f"{who} run at {_utc(run['started_at'])} could not run. {run['message']}", icon="⚠️")
         return
 
-    transferred = outcome.count(acquisition.TRANSFERRED)
-    failed = outcome.count(acquisition.FAILED)
-    skipped = outcome.count(acquisition.SKIPPED)
+    label = (
+        f"Last run  ·  {who}  ·  {_utc(run['started_at'])}  ·  "
+        f"{run['transferred']} transferred  ·  {run['failed']} failed"
+    )
+    if run["skipped"]:
+        label += f"  ·  {run['skipped']} skipped"
 
-    label = f"Last run at {outcome.ran_at.strftime('%I:%M %p')}  ·  {transferred} transferred  ·  {failed} failed"
-    if skipped:
-        label += f"  ·  {skipped} skipped"
-
+    details = run["details"]
     with st.expander(label, expanded=st.session_state.acq_focus == client["id"]):
         rows = "".join(
             f"""
             <div class="res-row">
-                <div class="res-file" title="{html.escape(f.name)}">{html.escape(f.name)}</div>
-                <div><span class="pill pill-{f.status}">{STATUS_LABEL[f.status]}</span></div>
-                <div class="res-detail{' res-failed-detail' if f.status == acquisition.FAILED else ''}">{html.escape(f.detail)}</div>
+                <div class="res-file" title="{html.escape(f['name'])}">{html.escape(f['name'])}</div>
+                <div><span class="pill pill-{f['status']}">{STATUS_LABEL[f['status']]}</span></div>
+                <div class="res-detail{' res-failed-detail' if f['status'] == acquisition.FAILED else ''}">{html.escape(f['detail'])}</div>
             </div>"""
-            for f in outcome.files
+            for f in details["files"]
         )
         st.markdown(
-            f'<div class="res-source">Source: {html.escape(outcome.source)}/</div>{rows}',
+            f'<div class="res-source">Source: {html.escape(details["source"])}/</div>{rows}',
             unsafe_allow_html=True,
         )
 
@@ -401,17 +468,27 @@ def render_results(client: dict, outcome) -> None:
 # --------------------------------------------------------------------------
 # Client rows
 # --------------------------------------------------------------------------
+now_utc = datetime.now(timezone.utc)
+
 for client in visible_clients:
     initials = html.escape("".join(w[0] for w in client["name"].split()[:2]).upper())
     name = html.escape(client["name"])
     site = html.escape(client["site"])
     folder = html.escape(client["folder"])
     file = html.escape(client["file"])
-    frequency = html.escape(client["frequency"])
-    run_time = html.escape(datetime.strptime(client["run_time"], "%H:%M").strftime("%I:%M %p"))
+
+    # Schedule cell: "Daily · 06:00 AM UTC" + the next automatic run (or "Auto-run off")
+    run_time = datetime.strptime(client["run_time"], "%H:%M").strftime("%I:%M %p")
+    sched_top = html.escape(f"{schedule.frequency_label(client)} · {run_time} {schedule.timezone_name()}")
+    next_slot = schedule.next_slot(client, now_utc) if client["auto_run"] else None
+    if next_slot:
+        sched_next = "Next: " + next_slot.astimezone(schedule.schedule_tz()).strftime("%a %d %b, %I:%M %p")
+        sched_next_class = "sched-next"
+    else:
+        sched_next, sched_next_class = "Auto-run off", "sched-next off"
 
     with st.container(border=True):
-        c_client, c_source, c_file, c_sched, c_action = st.columns(COLS)
+        c_client, c_source, c_file, c_sched, c_auto, c_action = st.columns(COLS)
 
         c_client.markdown(
             f"""
@@ -426,7 +503,7 @@ for client in visible_clients:
         c_source.markdown(
             f"""
             <div class="cell">
-                <div class="source-top"><span class="sp-dot">S</span>SharePoint &middot; {site}</div>
+                <div class="source-top"><span class="sp-dot">S</span><span class="src-text">SharePoint &middot; {site}</span></div>
                 <div class="sub">{folder}</div>
             </div>
             """,
@@ -445,32 +522,62 @@ for client in visible_clients:
         c_sched.markdown(
             f"""
             <div class="cell">
-                <div class="sched-top">{frequency}</div>
-                <div class="sub">at {run_time}</div>
+                <div class="sched-top">{sched_top}</div>
+                <div class="{sched_next_class}">{sched_next}</div>
             </div>
             """,
             unsafe_allow_html=True,
+        )
+
+        c_auto.toggle(
+            "Auto-run",
+            value=client["auto_run"],
+            key=f"auto_{client['id']}",
+            label_visibility="collapsed",
+            on_change=toggle_auto_run,
+            args=(client["id"],),
+            help="Run this client automatically at its scheduled time.",
         )
 
         if c_action.button("Start acquisition", key=f"acq_{client['id']}", type="primary"):
             st.session_state.acq_focus = client["id"]
             try:
                 with st.spinner(f"Acquiring files for {client['name']}…"):
-                    outcome = initiate_acquisition(client)
-            except AcquisitionError as exc:
-                st.session_state.acq_results[client["id"]] = str(exc)
-                st.toast(f"{client['name']}: acquisition could not run", icon="⚠️")
+                    run = initiate_acquisition(client)
+            except service.RunInProgressError:
+                st.toast(f"{client['name']}: a run is already in progress", icon="⏳")
             except Exception:
-                logger.exception("Acquisition failed for client %s", client["id"])
-                st.session_state.acq_results[client["id"]] = "Something unexpected went wrong. Check the logs."
+                logger.exception("Manual run failed for client %s", client["id"])
                 st.toast(f"{client['name']}: acquisition failed", icon="⚠️")
             else:
-                st.session_state.acq_results[client["id"]] = outcome
-                n_ok, n_bad = outcome.count(acquisition.TRANSFERRED), outcome.count(acquisition.FAILED)
-                st.toast(
-                    f"{client['name']}: {n_ok} transferred" + (f", {n_bad} failed" if n_bad else ""),
-                    icon="⚠️" if n_bad else "✅",
-                )
+                if run["status"] == "error":
+                    st.toast(f"{client['name']}: acquisition could not run", icon="⚠️")
+                else:
+                    message = f"{client['name']}: {run['transferred']} transferred"
+                    if run["failed"]:
+                        message += f", {run['failed']} failed"
+                    st.toast(message, icon="⚠️" if run["failed"] else "✅")
 
-        if client["id"] in st.session_state.acq_results:
-            render_results(client, st.session_state.acq_results[client["id"]])
+        latest = database.latest_run(client["id"])
+        if latest:
+            render_results(client, latest)
+
+
+# --------------------------------------------------------------------------
+# Live updates
+# --------------------------------------------------------------------------
+# Streamlit only redraws when someone interacts with the page, so a run started by
+# the orchestrator would stay invisible. This invisible fragment checks the run
+# history every few seconds and refreshes the whole page when something changed
+# (a run started or finished, or the scheduler went online / offline).
+def _page_state() -> tuple:
+    return database.runs_signature(), scheduler_alive()
+
+
+@st.fragment(run_every=AUTO_REFRESH_SECONDS)
+def refresh_when_runs_change(shown_state: tuple) -> None:
+    if _page_state() != shown_state:
+        st.rerun()
+
+
+refresh_when_runs_change(_page_state())

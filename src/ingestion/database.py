@@ -1,0 +1,369 @@
+"""
+SQLite persistence, shared by the dashboard and the orchestrator.
+
+The database file lives at  <project root>/data/acquisition.db  and is created
+automatically on first run. Override the location with the environment
+variable ACQUISITION_DB_PATH if needed.
+
+Tables:
+  clients            one row per client / feed (schedule, source, landing folder)
+  runs               one row per acquisition run, manual or scheduled
+  scheduler_status   heartbeat written by the orchestrator
+
+All timestamps in `runs` and `scheduler_status` are UTC ISO-8601 strings.
+"""
+
+import json
+import os
+import re
+import sqlite3
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+# src/dashboard/database.py  ->  project root is two levels up from this folder
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DB_PATH = Path(os.environ.get("ACQUISITION_DB_PATH", PROJECT_ROOT / "data" / "acquisition.db"))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS clients (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_name     TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    sharepoint_site TEXT NOT NULL,
+    folder_path     TEXT NOT NULL,
+    expected_file   TEXT NOT NULL,
+    frequency       TEXT NOT NULL,
+    run_time        TEXT NOT NULL,              -- 24h "HH:MM"
+    folder_name     TEXT,                       -- landing/<folder_name>/, set once at onboarding
+    run_day         INTEGER,                    -- weekly: 0=Mon..6=Sun, monthly: day of month, daily: NULL
+    auto_run        INTEGER NOT NULL DEFAULT 0, -- 1 = the orchestrator runs this client automatically
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP   -- UTC
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id     INTEGER NOT NULL REFERENCES clients(id),
+    trigger       TEXT NOT NULL,                -- 'scheduled' | 'manual'
+    scheduled_for TEXT,                         -- the schedule slot a scheduled run covers (UTC)
+    started_at    TEXT NOT NULL,
+    finished_at   TEXT,
+    status        TEXT NOT NULL,                -- running | success | partial | failed | error | missed
+    transferred   INTEGER NOT NULL DEFAULT 0,
+    failed        INTEGER NOT NULL DEFAULT 0,
+    skipped       INTEGER NOT NULL DEFAULT 0,
+    message       TEXT,
+    details       TEXT                          -- JSON: {"source": ..., "files": [{name, status, detail}]}
+);
+CREATE INDEX IF NOT EXISTS idx_runs_client ON runs(client_id, id);
+-- A schedule slot can be run (or marked missed) only once per client, even with several orchestrators.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_slot ON runs(client_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS scheduler_status (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    last_seen TEXT NOT NULL,
+    pid       INTEGER
+);
+"""
+
+# Demo rows inserted ONLY when the database file is created for the first time.
+# Set to [] if you want to start with an empty dashboard.
+SEED_CLIENTS = [
+    # name, site, folder, expected file, frequency, run time (UTC), run day
+    ("Northwind Traders", "Northwind-Finance", "Shared Documents / Monthly Extracts", "NW_Transactions_YYYYMM.csv", "Daily", "06:00", None),
+    ("Contoso Ltd.", "Contoso-DataExchange", "Shared Documents / Outbound / Sales", "Contoso_Sales_YYYYMMDD.xlsx", "Daily", "07:30", None),
+    ("Fabrikam Inc.", "Fabrikam-Operations", "Shared Documents / Inventory", "Fabrikam_Inventory_YYYYMMDD.csv", "Weekly", "05:00", 0),
+    ("Adventure Works", "AW-Reporting", "Shared Documents / Customer Data", "AW_Customers_YYYYMM.xlsx", "Monthly", "08:00", 1),
+    ("Tailspin Toys", "Tailspin-Analytics", "Shared Documents / Orders", "Tailspin_Orders_YYYYMMDD.csv", "Daily", "21:15", None),
+]
+
+
+# Folder names Windows refuses to create.
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def slugify(name: str) -> str:
+    """"Northwind Traders" -> "northwind-traders" (lowercase, a-z 0-9 and hyphens only)."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:60].strip("-")
+    slug = slug or "client"
+    return f"{slug}-client" if slug in _RESERVED_NAMES else slug
+
+
+def _assign_folder_name(conn: sqlite3.Connection, client_id: int, name: str) -> str:
+    """Give a client its folder name: the name's slug, or slug-<id> if the slug is taken."""
+    base = slugify(name)
+    candidate, attempt = base, 0
+    while conn.execute(
+        "SELECT 1 FROM clients WHERE folder_name = ? AND id != ?", (candidate, client_id)
+    ).fetchone():
+        candidate = f"{base}-{client_id}" if attempt == 0 else f"{base}-{client_id}-{attempt}"
+        attempt += 1
+    conn.execute("UPDATE clients SET folder_name = ? WHERE id = ?", (candidate, client_id))
+    return candidate
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring older databases up to date and fill in any missing folder names."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(clients)")}
+    if "folder_name" not in columns:
+        conn.execute("ALTER TABLE clients ADD COLUMN folder_name TEXT")
+    if "run_day" not in columns:
+        conn.execute("ALTER TABLE clients ADD COLUMN run_day INTEGER")
+    if "auto_run" not in columns:
+        # Existing clients stay manual-only: upgrading must not suddenly start jobs.
+        conn.execute("ALTER TABLE clients ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0")
+
+    # Weekly / monthly clients need a day: default to Monday / the 1st.
+    conn.execute("UPDATE clients SET run_day = 0 WHERE run_day IS NULL AND frequency LIKE 'Weekly%'")
+    conn.execute("UPDATE clients SET run_day = 1 WHERE run_day IS NULL AND frequency LIKE 'Monthly%'")
+
+    # Oldest clients first, so they get the plain slug when two names collide.
+    for row in conn.execute(
+        "SELECT id, client_name FROM clients WHERE folder_name IS NULL ORDER BY id"
+    ).fetchall():
+        _assign_folder_name(conn, row["id"], row["client_name"])
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_folder_name ON clients(folder_name)")
+
+
+class ClientExistsError(Exception):
+    """Raised when a client with the same name (case-insensitive) already exists."""
+
+
+@contextmanager
+def _connect():
+    conn = sqlite3.connect(DB_PATH, timeout=15)   # wait for the other process instead of failing
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    """Create the database and table, add demo data (first creation only), and migrate."""
+    is_new = not DB_PATH.exists()
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    # WAL lets the dashboard read while the orchestrator writes (the setting is stored in the file).
+    wal = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        wal.execute("PRAGMA journal_mode=WAL")
+    finally:
+        wal.close()
+
+    with _connect() as conn:
+        conn.executescript(SCHEMA)
+        if is_new and SEED_CLIENTS:
+            conn.executemany(
+                """INSERT INTO clients
+                   (client_name, sharepoint_site, folder_path, expected_file, frequency, run_time, run_day)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                SEED_CLIENTS,
+            )
+        _migrate(conn)
+
+
+def get_clients() -> list[dict]:
+    """All clients in the order they were onboarded."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT id,
+                      client_name     AS name,
+                      sharepoint_site AS site,
+                      folder_path     AS folder,
+                      expected_file   AS file,
+                      frequency,
+                      run_time,
+                      folder_name,
+                      run_day,
+                      auto_run,
+                      created_at
+               FROM clients ORDER BY id"""
+        ).fetchall()
+    clients = [dict(r) for r in rows]
+    for c in clients:
+        c["auto_run"] = bool(c["auto_run"])
+    return clients
+
+
+def add_client(
+    name: str,
+    site: str,
+    folder: str,
+    file: str,
+    frequency: str,
+    run_time: str,
+    run_day: "int | None" = None,
+    auto_run: bool = True,
+) -> str:
+    """Insert a client and return its landing folder name (e.g. "northwind-traders").
+
+    run_time is "HH:MM" (UTC). run_day is the weekday (0=Mon) for Weekly or the
+    day of month for Monthly. Raises ClientExistsError on a duplicate client name.
+    """
+    try:
+        with _connect() as conn:
+            cur = conn.execute(
+                """INSERT INTO clients
+                   (client_name, sharepoint_site, folder_path, expected_file, frequency, run_time, run_day, auto_run)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (name, site, folder, file, frequency, run_time, run_day, int(auto_run)),
+            )
+            return _assign_folder_name(conn, cur.lastrowid, name)
+    except sqlite3.IntegrityError as exc:
+        raise ClientExistsError(name) from exc
+
+
+def set_auto_run(client_id: int, enabled: bool) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE clients SET auto_run = ? WHERE id = ?", (int(enabled), client_id))
+
+
+# --------------------------------------------------------------------------
+# Runs
+# --------------------------------------------------------------------------
+STALE_RUN_MINUTES = 30   # a run "in progress" for longer than this is assumed to have crashed
+
+
+class RunInProgressError(Exception):
+    """The client already has a run in progress."""
+
+
+class SlotAlreadyHandledError(Exception):
+    """A scheduled run (or a 'missed' record) already exists for this schedule slot."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _row_to_run(row: "sqlite3.Row | None") -> "dict | None":
+    if row is None:
+        return None
+    run = dict(row)
+    run["details"] = json.loads(run["details"]) if run["details"] else {"source": "", "files": []}
+    return run
+
+
+def start_run(client_id: int, trigger: str, scheduled_for: "str | None" = None) -> int:
+    """Open a run for a client and return its id.
+
+    Raises RunInProgressError if the client is already running, and
+    SlotAlreadyHandledError if this scheduled slot was already run or marked missed.
+    The check and the insert happen in one write transaction, so a manual click and
+    the scheduler can never start the same client at the same moment.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_RUN_MINUTES)).isoformat(timespec="seconds")
+    try:
+        with _connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """UPDATE runs SET status = 'error', finished_at = ?,
+                          message = 'The run was interrupted before it finished.'
+                   WHERE client_id = ? AND status = 'running' AND started_at < ?""",
+                (_now(), client_id, cutoff),
+            )
+            if conn.execute(
+                "SELECT 1 FROM runs WHERE client_id = ? AND status = 'running'", (client_id,)
+            ).fetchone():
+                raise RunInProgressError(client_id)
+            cur = conn.execute(
+                """INSERT INTO runs (client_id, trigger, scheduled_for, started_at, status)
+                   VALUES (?, ?, ?, ?, 'running')""",
+                (client_id, trigger, scheduled_for, _now()),
+            )
+            return cur.lastrowid
+    except sqlite3.IntegrityError as exc:
+        raise SlotAlreadyHandledError(client_id) from exc
+
+
+def finish_run(
+    run_id: int,
+    status: str,
+    transferred: int = 0,
+    failed: int = 0,
+    skipped: int = 0,
+    message: "str | None" = None,
+    details: "dict | None" = None,
+) -> None:
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE runs SET status = ?, finished_at = ?, transferred = ?, failed = ?, skipped = ?,
+                      message = ?, details = ?
+               WHERE id = ?""",
+            (status, _now(), transferred, failed, skipped, message,
+             json.dumps(details) if details is not None else None, run_id),
+        )
+
+
+def record_missed(client_id: int, scheduled_for: str) -> bool:
+    """Record that a scheduled slot passed without a run. False if the slot was already handled."""
+    now = _now()
+    try:
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO runs (client_id, trigger, scheduled_for, started_at, finished_at, status, message)
+                   VALUES (?, 'scheduled', ?, ?, ?, 'missed',
+                           'The scheduler was not running at the scheduled time.')""",
+                (client_id, scheduled_for, now, now),
+            )
+        return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def scheduled_run_exists(client_id: int, scheduled_for: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM runs WHERE client_id = ? AND scheduled_for = ?", (client_id, scheduled_for)
+        ).fetchone()
+    return row is not None
+
+
+def runs_signature() -> tuple:
+    """A small fingerprint of the run history. It changes whenever a run starts or finishes,
+    so the dashboard can cheaply tell that something new happened."""
+    with _connect() as conn:
+        row = conn.execute(
+            """SELECT COALESCE(MAX(id), 0),
+                      COALESCE(SUM(status = 'running'), 0),
+                      COALESCE(MAX(finished_at), '')
+               FROM runs"""
+        ).fetchone()
+    return tuple(row)
+
+
+def get_run(run_id: int) -> "dict | None":
+    with _connect() as conn:
+        return _row_to_run(conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
+
+
+def latest_run(client_id: int) -> "dict | None":
+    """The client's most recent run (manual or scheduled), or None."""
+    with _connect() as conn:
+        return _row_to_run(
+            conn.execute("SELECT * FROM runs WHERE client_id = ? ORDER BY id DESC LIMIT 1", (client_id,)).fetchone()
+        )
+
+
+# --------------------------------------------------------------------------
+# Scheduler heartbeat
+# --------------------------------------------------------------------------
+def heartbeat(pid: int) -> None:
+    """Called by the orchestrator on every cycle so the dashboard can show whether it is alive."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO scheduler_status (id, last_seen, pid) VALUES (1, ?, ?)", (_now(), pid)
+        )
+
+
+def scheduler_last_seen() -> "datetime | None":
+    with _connect() as conn:
+        row = conn.execute("SELECT last_seen FROM scheduler_status WHERE id = 1").fetchone()
+    return datetime.fromisoformat(row["last_seen"]) if row else None
