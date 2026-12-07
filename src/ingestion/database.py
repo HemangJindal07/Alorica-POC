@@ -6,8 +6,9 @@ automatically on first run. Override the location with the environment
 variable ACQUISITION_DB_PATH if needed.
 
 Tables:
-  clients            one row per client / feed (schedule, source, landing folder)
+  clients            one row per client / feed (accepted file types, schedule, landing folder)
   runs               one row per acquisition run, manual or scheduled
+  files              one row per file received from a client (type, status, reason)
   scheduler_status   heartbeat written by the orchestrator
 
 All timestamps in `runs` and `scheduler_status` are UTC ISO-8601 strings.
@@ -22,6 +23,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import checks
+
 # src/dashboard/database.py  ->  project root is two levels up from this folder
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = Path(os.environ.get("ACQUISITION_DB_PATH", PROJECT_ROOT / "data" / "acquisition.db"))
@@ -32,12 +35,13 @@ CREATE TABLE IF NOT EXISTS clients (
     client_name     TEXT NOT NULL UNIQUE COLLATE NOCASE,
     sharepoint_site TEXT NOT NULL,
     folder_path     TEXT NOT NULL,
-    expected_file   TEXT NOT NULL,
+    expected_file   TEXT NOT NULL DEFAULT '',   -- legacy, no longer used (replaced by file_types)
     frequency       TEXT NOT NULL,
     run_time        TEXT NOT NULL,              -- 24h "HH:MM"
     folder_name     TEXT,                       -- landing/<folder_name>/, set once at onboarding
     run_day         INTEGER,                    -- weekly: 0=Mon..6=Sun, monthly: day of month, daily: NULL
     auto_run        INTEGER NOT NULL DEFAULT 0, -- 1 = the orchestrator runs this client automatically
+    file_types      TEXT,                       -- accepted types, comma-separated, e.g. 'Excel,PDF'
     created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP   -- UTC
 );
 
@@ -49,7 +53,7 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at    TEXT NOT NULL,
     finished_at   TEXT,
     status        TEXT NOT NULL,                -- running | success | partial | failed | error | missed
-    transferred   INTEGER NOT NULL DEFAULT 0,
+    processed     INTEGER NOT NULL DEFAULT 0,   -- files that passed every check
     failed        INTEGER NOT NULL DEFAULT 0,
     skipped       INTEGER NOT NULL DEFAULT 0,
     message       TEXT,
@@ -58,6 +62,24 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_runs_client ON runs(client_id, id);
 -- A schedule slot can be run (or marked missed) only once per client, even with several orchestrators.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_slot ON runs(client_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS files (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id     INTEGER NOT NULL REFERENCES clients(id),
+    run_id        INTEGER REFERENCES runs(id),
+    original_name TEXT NOT NULL,                -- name as received from the source
+    stored_name   TEXT NOT NULL,                -- current name on disk (renamed once processed)
+    file_type     TEXT,                         -- 'Excel', 'PDF', ... (NULL if unrecognised)
+    extension     TEXT,
+    size_bytes    INTEGER,
+    sha256        TEXT NOT NULL,
+    status        TEXT NOT NULL,                -- raw | processed | failed
+    stage         TEXT,                         -- where it failed: type_check | format_check
+    reason        TEXT,                         -- why it failed
+    received_at   TEXT NOT NULL,                -- UTC
+    updated_at    TEXT NOT NULL                 -- UTC
+);
+CREATE INDEX IF NOT EXISTS idx_files_lookup ON files(client_id, original_name, sha256);
 
 CREATE TABLE IF NOT EXISTS scheduler_status (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
@@ -69,12 +91,12 @@ CREATE TABLE IF NOT EXISTS scheduler_status (
 # Demo rows inserted ONLY when the database file is created for the first time.
 # Set to [] if you want to start with an empty dashboard.
 SEED_CLIENTS = [
-    # name, site, folder, expected file, frequency, run time (UTC), run day
-    ("Northwind Traders", "Northwind-Finance", "Shared Documents / Monthly Extracts", "NW_Transactions_YYYYMM.csv", "Daily", "06:00", None),
-    ("Contoso Ltd.", "Contoso-DataExchange", "Shared Documents / Outbound / Sales", "Contoso_Sales_YYYYMMDD.xlsx", "Daily", "07:30", None),
-    ("Fabrikam Inc.", "Fabrikam-Operations", "Shared Documents / Inventory", "Fabrikam_Inventory_YYYYMMDD.csv", "Weekly", "05:00", 0),
-    ("Adventure Works", "AW-Reporting", "Shared Documents / Customer Data", "AW_Customers_YYYYMM.xlsx", "Monthly", "08:00", 1),
-    ("Tailspin Toys", "Tailspin-Analytics", "Shared Documents / Orders", "Tailspin_Orders_YYYYMMDD.csv", "Daily", "21:15", None),
+    # name, site, folder, accepted file types, frequency, run time (UTC), run day
+    ("Northwind Traders", "Northwind-Finance", "Shared Documents / Monthly Extracts", "CSV", "Daily", "06:00", None),
+    ("Contoso Ltd.", "Contoso-DataExchange", "Shared Documents / Outbound / Sales", "Excel", "Daily", "07:30", None),
+    ("Fabrikam Inc.", "Fabrikam-Operations", "Shared Documents / Inventory", "CSV", "Weekly", "05:00", 0),
+    ("Adventure Works", "AW-Reporting", "Shared Documents / Customer Data", "Excel", "Monthly", "08:00", 1),
+    ("Tailspin Toys", "Tailspin-Analytics", "Shared Documents / Orders", "CSV,PDF", "Daily", "21:15", None),
 ]
 
 
@@ -113,6 +135,20 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "auto_run" not in columns:
         # Existing clients stay manual-only: upgrading must not suddenly start jobs.
         conn.execute("ALTER TABLE clients ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0")
+
+    if "file_types" not in columns:
+        conn.execute("ALTER TABLE clients ADD COLUMN file_types TEXT")
+    # Clients created with an expected-file name get the file type of its extension
+    # (e.g. "...YYYYMMDD.xlsx" -> Excel); if it can't be worked out they accept nothing until set.
+    for row in conn.execute("SELECT id, expected_file FROM clients WHERE file_types IS NULL").fetchall():
+        conn.execute(
+            "UPDATE clients SET file_types = ? WHERE id = ?",
+            (checks.type_for_name(row["expected_file"] or "") or "", row["id"]),
+        )
+
+    run_columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
+    if "transferred" in run_columns and "processed" not in run_columns:
+        conn.execute("ALTER TABLE runs RENAME COLUMN transferred TO processed")
 
     # Weekly / monthly clients need a day: default to Monday / the 1st.
     conn.execute("UPDATE clients SET run_day = 0 WHERE run_day IS NULL AND frequency LIKE 'Weekly%'")
@@ -162,7 +198,7 @@ def init_db() -> None:
         if is_new and SEED_CLIENTS:
             conn.executemany(
                 """INSERT INTO clients
-                   (client_name, sharepoint_site, folder_path, expected_file, frequency, run_time, run_day)
+                   (client_name, sharepoint_site, folder_path, file_types, frequency, run_time, run_day)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 SEED_CLIENTS,
             )
@@ -177,7 +213,7 @@ def get_clients() -> list[dict]:
                       client_name     AS name,
                       sharepoint_site AS site,
                       folder_path     AS folder,
-                      expected_file   AS file,
+                      file_types,
                       frequency,
                       run_time,
                       folder_name,
@@ -189,6 +225,7 @@ def get_clients() -> list[dict]:
     clients = [dict(r) for r in rows]
     for c in clients:
         c["auto_run"] = bool(c["auto_run"])
+        c["file_types"] = [t for t in (c["file_types"] or "").split(",") if t]
     return clients
 
 
@@ -196,7 +233,7 @@ def add_client(
     name: str,
     site: str,
     folder: str,
-    file: str,
+    file_types: "list[str]",
     frequency: str,
     run_time: str,
     run_day: "int | None" = None,
@@ -204,6 +241,7 @@ def add_client(
 ) -> str:
     """Insert a client and return its landing folder name (e.g. "northwind-traders").
 
+    file_types are the types the client may send (labels from checks.FILE_TYPES).
     run_time is "HH:MM" (UTC). run_day is the weekday (0=Mon) for Weekly or the
     day of month for Monthly. Raises ClientExistsError on a duplicate client name.
     """
@@ -211,9 +249,10 @@ def add_client(
         with _connect() as conn:
             cur = conn.execute(
                 """INSERT INTO clients
-                   (client_name, sharepoint_site, folder_path, expected_file, frequency, run_time, run_day, auto_run)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (name, site, folder, file, frequency, run_time, run_day, int(auto_run)),
+                   (client_name, sharepoint_site, folder_path, expected_file, file_types,
+                    frequency, run_time, run_day, auto_run)
+                   VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)""",
+                (name, site, folder, ",".join(file_types), frequency, run_time, run_day, int(auto_run)),
             )
             return _assign_folder_name(conn, cur.lastrowid, name)
     except sqlite3.IntegrityError as exc:
@@ -286,7 +325,7 @@ def start_run(client_id: int, trigger: str, scheduled_for: "str | None" = None) 
 def finish_run(
     run_id: int,
     status: str,
-    transferred: int = 0,
+    processed: int = 0,
     failed: int = 0,
     skipped: int = 0,
     message: "str | None" = None,
@@ -294,10 +333,10 @@ def finish_run(
 ) -> None:
     with _connect() as conn:
         conn.execute(
-            """UPDATE runs SET status = ?, finished_at = ?, transferred = ?, failed = ?, skipped = ?,
+            """UPDATE runs SET status = ?, finished_at = ?, processed = ?, failed = ?, skipped = ?,
                       message = ?, details = ?
                WHERE id = ?""",
-            (status, _now(), transferred, failed, skipped, message,
+            (status, _now(), processed, failed, skipped, message,
              json.dumps(details) if details is not None else None, run_id),
         )
 
@@ -350,6 +389,73 @@ def latest_run(client_id: int) -> "dict | None":
         return _row_to_run(
             conn.execute("SELECT * FROM runs WHERE client_id = ? ORDER BY id DESC LIMIT 1", (client_id,)).fetchone()
         )
+
+
+# --------------------------------------------------------------------------
+# Files
+# --------------------------------------------------------------------------
+def add_file(
+    client_id: int,
+    run_id: "int | None",
+    original_name: str,
+    stored_name: str,
+    file_type: "str | None",
+    extension: str,
+    size_bytes: int,
+    sha256: str,
+    status: str,
+    stage: "str | None" = None,
+    reason: "str | None" = None,
+) -> int:
+    """Record a file received from a client and return its id."""
+    now = _now()
+    with _connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO files
+               (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
+                sha256, status, stage, reason, received_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
+             sha256, status, stage, reason, now, now),
+        )
+        return cur.lastrowid
+
+
+def update_file(
+    file_id: int,
+    status: str,
+    stored_name: "str | None" = None,
+    stage: "str | None" = None,
+    reason: "str | None" = None,
+) -> None:
+    """Move a file's record to a new status (raw -> processed / failed)."""
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE files SET status = ?, stored_name = COALESCE(?, stored_name),
+                      stage = ?, reason = ?, updated_at = ?
+               WHERE id = ?""",
+            (status, stored_name, stage, reason, _now(), file_id),
+        )
+
+
+def find_file(client_id: int, original_name: str, sha256: str) -> "dict | None":
+    """The most recent record of this exact file (same name and content) for the client."""
+    with _connect() as conn:
+        row = conn.execute(
+            """SELECT * FROM files WHERE client_id = ? AND original_name = ? AND sha256 = ?
+               ORDER BY id DESC LIMIT 1""",
+            (client_id, original_name, sha256),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_files(client_id: int, limit: int = 200) -> "list[dict]":
+    """The client's files, newest first."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM files WHERE client_id = ? ORDER BY id DESC LIMIT ?", (client_id, limit)
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 # --------------------------------------------------------------------------

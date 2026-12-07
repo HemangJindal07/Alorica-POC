@@ -12,7 +12,7 @@ same way in the `runs` table, and can never run the same client at the same time
 import logging
 from datetime import datetime
 
-from . import acquisition, database
+from . import acquisition, database, processing
 from .acquisition import AcquisitionError, AcquisitionResult
 from .database import RunInProgressError, SlotAlreadyHandledError  # noqa: F401  (re-exported for callers)
 
@@ -30,16 +30,17 @@ def begin_run(client: dict, trigger: str, scheduled_for: "datetime | None" = Non
 def _status(result: AcquisitionResult) -> str:
     if result.count(acquisition.FAILED) == 0:
         return "success"
-    return "partial" if result.count(acquisition.TRANSFERRED) > 0 else "failed"
+    return "partial" if result.count(acquisition.PROCESSED) > 0 else "failed"
 
 
 def execute_run(client: dict, run_id: int) -> dict:
     """Do the work for a claimed run, record the outcome and return the finished run."""
     try:
-        # Step 1: collect from the source and land in raw/ (files that fail the checks go to failed/).
-        result = acquisition.acquire(client)
-        # FUTURE STEPS plug in here, e.g. the raw -> processed step, so that the button
-        # and the scheduler both pick them up automatically.
+        # Step 1: receive from the source: accepted file types land in raw/, others go to failed/.
+        result = acquisition.acquire(client, run_id)
+        # Step 2: format check, then rename + move to processed/ (or failed/).
+        processing.process(client, result)
+        # FUTURE STEPS plug in here, so that the button and the scheduler both pick them up.
     except AcquisitionError as exc:
         database.finish_run(run_id, "error", message=str(exc))
     except Exception:
@@ -49,12 +50,21 @@ def execute_run(client: dict, run_id: int) -> dict:
         database.finish_run(
             run_id,
             _status(result),
-            transferred=result.count(acquisition.TRANSFERRED),
+            processed=result.count(acquisition.PROCESSED),
             failed=result.count(acquisition.FAILED),
             skipped=result.count(acquisition.SKIPPED),
             details={
                 "source": result.source,
-                "files": [{"name": f.name, "status": f.status, "detail": f.detail} for f in result.files],
+                "files": [
+                    {
+                        "name": f.name,
+                        "type": f.file_type,
+                        "status": f.status,
+                        "detail": f.detail,
+                        "stored_name": f.stored_name,
+                    }
+                    for f in result.files
+                ],
             },
         )
     return database.get_run(run_id)

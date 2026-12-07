@@ -1,16 +1,18 @@
 """
 Data Acquisition Dashboard
 --------------------------
-Shows the clients scheduled for extraction (client, source, expected file,
-schedule), whether each one runs automatically, and what its last run did.
+Shows the clients scheduled for extraction (client, source, accepted file
+types, schedule), whether each one runs automatically, and what its last run did.
 
 Two ways to acquire a client's files, both through ingestion.service.run_feed:
   * automatically  - the orchestrator (src/orchestrator/main.py) runs the client at its scheduled time
   * manually       - the analyst clicks "Start acquisition"
 
-Files are copied from source/<client>/ into landing/<client>/raw/ (files that
-fail the checks go to failed/). Every run is recorded in the database and the
-latest one is shown under the client's row.
+Each run receives the files in source/<client>/: accepted file types go to
+landing/<client>/raw/ (other types to failed/), then a format check decides
+whether the file is renamed and moved to processed/ or moved to failed/.
+Every file is recorded in the database and the latest run is shown under the
+client's row.
 
 Run from the project root:  streamlit run src/dashboard/app.py
 (and, in a second terminal, the scheduler:  python src/orchestrator/main.py)
@@ -26,7 +28,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # makes the `ingestion` package importable
 
-from ingestion import acquisition, database, landing, schedule, service  # noqa: E402
+from ingestion import acquisition, checks, database, landing, schedule, service  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -148,12 +150,11 @@ st.markdown(
     }
     .sub { color: var(--muted); font-size: 0.82rem; margin-top: 0.15rem; }
 
-    /* File cell */
-    .file {
-        font-family: 'IBM Plex Mono', monospace; font-size: 0.84rem;
-        background: #F6F8FB; border: 1px solid var(--line); border-radius: 6px;
-        padding: 0.3rem 0.55rem; display: inline-block; width: fit-content; max-width: 100%;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    /* File types cell */
+    .chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .chip {
+        font-size: 0.78rem; font-weight: 500; color: var(--ink);
+        background: #F1F5F9; border: 1px solid var(--line); border-radius: 6px; padding: 0.2rem 0.55rem;
     }
 
     /* Schedule cell */
@@ -217,14 +218,15 @@ st.markdown(
     div[data-testid="stExpander"] div[data-testid="stExpanderDetails"] { padding: 0 0.25rem 0.4rem 0.25rem; }
 
     .res-row {
-        display: grid; grid-template-columns: minmax(0, 3.2fr) 1.3fr minmax(0, 4fr);
+        display: grid; grid-template-columns: minmax(0, 3fr) 0.8fr 1.1fr minmax(0, 4.2fr);
         gap: 0.9rem; align-items: center; padding: 0.5rem 0; border-top: 1px solid var(--line);
     }
     .res-file { font-family: 'IBM Plex Mono', monospace; font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .res-detail { color: var(--muted); font-size: 0.85rem; }
+    .res-type { color: var(--muted); font-size: 0.82rem; }
     .res-source { color: var(--muted); font-size: 0.8rem; padding: 0.1rem 0 0.4rem 0; }
     .pill { display: inline-block; width: fit-content; font-size: 0.75rem; font-weight: 500; padding: 0.15rem 0.6rem; border-radius: 999px; }
-    .pill-transferred { background: #E7F6EC; color: #157F3B; }
+    .pill-processed, .pill-transferred { background: #E7F6EC; color: #157F3B; }
     .pill-failed      { background: #FDECEC; color: #B42318; }
     .pill-skipped     { background: #EEF1F5; color: #475467; }
     .res-failed-detail { color: #B42318; }
@@ -255,17 +257,21 @@ st.markdown(
 def save_client() -> None:
     """'Save client' callback: validate, store in the database and create the landing folders."""
     ss = st.session_state
-    name, site, folder, file = (ss[k].strip() for k in ("f_name", "f_site", "f_folder", "f_file"))
+    name, site, folder = (ss[k].strip() for k in ("f_name", "f_site", "f_folder"))
+    file_types = [t for t in checks.FILE_TYPES if t in ss["f_types"]]   # keep the standard order
     frequency = ss["f_freq"]
 
-    if not all([name, site, folder, file]):
-        ss.form_error = "Fill in the client name, SharePoint site, folder path and expected file."
+    if not all([name, site, folder]):
+        ss.form_error = "Fill in the client name, SharePoint site and folder path."
+        return
+    if not file_types:
+        ss.form_error = "Select at least one file type."
         return
 
     run_day = {"Weekly": ss.get("f_day_weekly"), "Monthly": ss.get("f_day_monthly")}.get(frequency)
     try:
         folder_name = database.add_client(
-            name, site, folder, file, frequency, ss["f_time"].strftime("%H:%M"), run_day, ss["f_auto"]
+            name, site, folder, file_types, frequency, ss["f_time"].strftime("%H:%M"), run_day, ss["f_auto"]
         )
     except database.ClientExistsError:
         ss.form_error = f"A client named “{name}” already exists."
@@ -320,7 +326,13 @@ with st.sidebar:
             st.text_input("Client name", key="f_name", placeholder="e.g. Contoso Ltd.")
             st.text_input("SharePoint site", key="f_site", placeholder="e.g. Contoso-DataExchange")
             st.text_input("Folder path", key="f_folder", placeholder="e.g. Shared Documents / Outbound")
-            st.text_input("Expected file", key="f_file", placeholder="e.g. Contoso_Sales_YYYYMMDD.xlsx")
+            st.multiselect(
+                "File types",
+                list(checks.FILE_TYPES),
+                key="f_types",
+                placeholder="Select the types this client sends",
+                help="Files of these types go to raw and are format-checked. Any other type goes to failed.",
+            )
 
             frequency = st.selectbox("Frequency", FREQUENCIES, key="f_freq")
             if frequency == "Weekly":
@@ -406,18 +418,19 @@ visible_clients = clients if selected == "All clients" else [c for c in clients 
 # --------------------------------------------------------------------------
 # Table header
 # --------------------------------------------------------------------------
-COLS = [2.1, 3.3, 2.9, 2.1, 0.9, 1.9]
+COLS = [2.1, 3.3, 2.5, 2.1, 0.9, 1.9]
 heads = st.columns(COLS)
-for col, label in zip(heads, ["Client", "Source location", "Expected file", "Extraction schedule", "Auto-run", "Action"]):
+for col, label in zip(heads, ["Client", "Source location", "File types", "Extraction schedule", "Auto-run", "Action"]):
     col.markdown(f'<div class="col-head">{label}</div>', unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
 # Results panel
 # --------------------------------------------------------------------------
 STATUS_LABEL = {
-    acquisition.TRANSFERRED: "Transferred",
+    acquisition.PROCESSED: "Processed",
     acquisition.FAILED: "Failed",
     acquisition.SKIPPED: "Skipped",
+    "transferred": "Transferred",   # runs recorded before the processing step existed
 }
 
 
@@ -443,7 +456,7 @@ def render_results(client: dict, run: dict) -> None:
 
     label = (
         f"Last run  ·  {who}  ·  {_utc(run['started_at'])}  ·  "
-        f"{run['transferred']} transferred  ·  {run['failed']} failed"
+        f"{run['processed']} processed  ·  {run['failed']} failed"
     )
     if run["skipped"]:
         label += f"  ·  {run['skipped']} skipped"
@@ -454,7 +467,8 @@ def render_results(client: dict, run: dict) -> None:
             f"""
             <div class="res-row">
                 <div class="res-file" title="{html.escape(f['name'])}">{html.escape(f['name'])}</div>
-                <div><span class="pill pill-{f['status']}">{STATUS_LABEL[f['status']]}</span></div>
+                <div class="res-type">{html.escape(f.get('type') or '-')}</div>
+                <div><span class="pill pill-{f['status']}">{STATUS_LABEL.get(f['status'], f['status'].title())}</span></div>
                 <div class="res-detail{' res-failed-detail' if f['status'] == acquisition.FAILED else ''}">{html.escape(f['detail'])}</div>
             </div>"""
             for f in details["files"]
@@ -475,7 +489,9 @@ for client in visible_clients:
     name = html.escape(client["name"])
     site = html.escape(client["site"])
     folder = html.escape(client["folder"])
-    file = html.escape(client["file"])
+    chips = "".join(f'<span class="chip">{html.escape(t)}</span>' for t in client["file_types"]) or (
+        '<span class="sub">None set</span>'
+    )
 
     # Schedule cell: "Daily · 06:00 AM UTC" + the next automatic run (or "Auto-run off")
     run_time = datetime.strptime(client["run_time"], "%H:%M").strftime("%I:%M %p")
@@ -513,7 +529,7 @@ for client in visible_clients:
         c_file.markdown(
             f"""
             <div class="cell">
-                <span class="file" title="{file}">{file}</span>
+                <div class="chips">{chips}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -553,7 +569,7 @@ for client in visible_clients:
                 if run["status"] == "error":
                     st.toast(f"{client['name']}: acquisition could not run", icon="⚠️")
                 else:
-                    message = f"{client['name']}: {run['transferred']} transferred"
+                    message = f"{client['name']}: {run['processed']} processed"
                     if run["failed"]:
                         message += f", {run['failed']} failed"
                     st.toast(message, icon="⚠️" if run["failed"] else "✅")

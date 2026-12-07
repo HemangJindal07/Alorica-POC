@@ -68,7 +68,7 @@ def _log_outcome(client_name: str, future) -> None:
         logger.exception("%s: scheduled run crashed", client_name)
         return
     logger.info(
-        "%s: run #%s finished: %s (%s transferred, %s failed, %s skipped)%s",
-        client_name, run["id"], run["status"], run["transferred"], run["failed"], run["skipped"],
+        "%s: run #%s finished: %s (%s processed, %s failed, %s skipped)%s",
+        client_name, run["id"], run["status"], run["processed"], run["failed"], run["skipped"],
         f" - {run['message']}" if run["message"] else "",
     )
