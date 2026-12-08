@@ -8,7 +8,9 @@ variable ACQUISITION_DB_PATH if needed.
 Tables:
   clients            one row per client / feed (accepted file types, schedule, landing folder)
   runs               one row per acquisition run, manual or scheduled
-  files              one row per file received from a client (type, status, reason)
+  files              one row per file received from a client (type, status, validation checks)
+  exceptions         failed / delayed ingestion activities, with retry and escalation state
+  exception_events   the history of each exception (opened, retried, escalated, resolved)
   scheduler_status   heartbeat written by the orchestrator
 
 All timestamps in `runs` and `scheduler_status` are UTC ISO-8601 strings.
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS clients (
     auto_run        INTEGER NOT NULL DEFAULT 0, -- 1 = the orchestrator runs this client automatically
     file_types      TEXT,                       -- accepted types, comma-separated, e.g. 'Excel,PDF'
     sources         TEXT,                       -- where files come from, comma-separated: 'Shared folder,SharePoint'
+    min_size_mb     REAL,                       -- validation: smallest acceptable file (NULL = no minimum)
+    max_size_mb     REAL,                       -- validation: largest acceptable file (NULL = no maximum)
+    expected_arrival TEXT,                      -- validation: files should arrive by this UTC time 'HH:MM' (NULL = not checked)
+    arrival_tolerance_min INTEGER NOT NULL DEFAULT 15,   -- minutes of grace after expected_arrival
     created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP   -- UTC
 );
 
@@ -75,14 +81,49 @@ CREATE TABLE IF NOT EXISTS files (
     file_type     TEXT,                         -- 'Excel', 'PDF', ... (NULL if unrecognised)
     extension     TEXT,
     size_bytes    INTEGER,
-    sha256        TEXT NOT NULL,
+    sha256        TEXT NOT NULL,                -- SHA-256 of the exact bytes
+    content_hash  TEXT,                         -- what the file contains (see checks.content_fingerprint): used for duplicates
     status        TEXT NOT NULL,                -- raw | processed | failed
-    stage         TEXT,                         -- where it failed: type_check | format_check
+    stage         TEXT,                         -- first failed check: type_check | duplicate_check | size_check | arrival_check | format_check
+    checks        TEXT,                         -- JSON: every validation check with expected / actual / result
     reason        TEXT,                         -- why it failed
     received_at   TEXT NOT NULL,                -- UTC
     updated_at    TEXT NOT NULL                 -- UTC
 );
 CREATE INDEX IF NOT EXISTS idx_files_lookup ON files(client_id, original_name, sha256);
+
+CREATE TABLE IF NOT EXISTS exceptions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id          INTEGER NOT NULL REFERENCES clients(id),
+    type               TEXT NOT NULL,           -- source_unavailable | authentication_failure | missing_file | transfer_failure
+                                                -- | validation_failure | duplicate_file | configuration_error | unexpected_error
+    file_name          TEXT,                    -- affected file (NULL for source-level problems)
+    file_id            INTEGER REFERENCES files(id),
+    source             TEXT,                    -- 'Shared folder' | 'SharePoint'
+    reason             TEXT NOT NULL,
+    recommended_action TEXT NOT NULL,
+    retryable          INTEGER NOT NULL DEFAULT 0,
+    status             TEXT NOT NULL,           -- open (flagged) | retrying | escalated | resolved
+    attempts           INTEGER NOT NULL DEFAULT 0,   -- automatic retries made so far
+    max_attempts       INTEGER NOT NULL DEFAULT 0,
+    next_retry_at      TEXT,                    -- UTC
+    run_id             INTEGER REFERENCES runs(id),  -- the run that first raised it
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    escalated_at       TEXT,
+    resolved_at        TEXT,
+    resolution         TEXT                     -- how it ended, e.g. 'Recovered on retry (run #12)'
+);
+CREATE INDEX IF NOT EXISTS idx_exceptions_client ON exceptions(client_id, status);
+
+CREATE TABLE IF NOT EXISTS exception_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    exception_id INTEGER NOT NULL REFERENCES exceptions(id),
+    at           TEXT NOT NULL,                 -- UTC
+    event        TEXT NOT NULL,                 -- opened | retry_scheduled | retry_failed | escalated | occurred_again | resolved
+    detail       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_exception_events ON exception_events(exception_id, id);
 
 CREATE TABLE IF NOT EXISTS scheduler_status (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
@@ -162,6 +203,32 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE files SET source = 'Shared folder' WHERE source IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_source_key ON files(client_id, source, source_key)")
 
+    for column, ddl in (
+        ("min_size_mb", "REAL"),
+        ("max_size_mb", "REAL"),
+        ("expected_arrival", "TEXT"),
+        ("arrival_tolerance_min", "INTEGER NOT NULL DEFAULT 15"),
+    ):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE clients ADD COLUMN {column} {ddl}")
+    if "checks" not in file_columns:
+        conn.execute("ALTER TABLE files ADD COLUMN checks TEXT")
+    if "content_hash" not in file_columns:
+        conn.execute("ALTER TABLE files ADD COLUMN content_hash TEXT")
+    # Fill in the content fingerprint of files received before it existed (from the file on disk if it is
+    # still there, otherwise from the byte hash), so duplicates are still recognised after an upgrade.
+    for row in conn.execute(
+        """SELECT f.id, f.sha256, f.stored_name, f.status, f.extension, c.folder_name
+           FROM files f JOIN clients c ON c.id = f.client_id WHERE f.content_hash IS NULL"""
+    ).fetchall():
+        fingerprint = row["sha256"]
+        path = PROJECT_ROOT / "landing" / (row["folder_name"] or "") / row["status"] / row["stored_name"]
+        if path.is_file():
+            fingerprint = checks.content_fingerprint(path, row["extension"] or path.suffix, row["sha256"])
+        conn.execute("UPDATE files SET content_hash = ? WHERE id = ?", (fingerprint, row["id"]))
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_content ON files(client_id, content_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_hash ON files(client_id, sha256)")
+
     run_columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
     if "transferred" in run_columns and "processed" not in run_columns:
         conn.execute("ALTER TABLE runs RENAME COLUMN transferred TO processed")
@@ -231,6 +298,10 @@ def get_clients() -> list[dict]:
                       folder_path     AS folder,
                       file_types,
                       sources,
+                      min_size_mb,
+                      max_size_mb,
+                      expected_arrival,
+                      arrival_tolerance_min,
                       frequency,
                       run_time,
                       folder_name,
@@ -257,12 +328,17 @@ def add_client(
     run_day: "int | None" = None,
     auto_run: bool = True,
     sources: "list[str] | None" = None,
+    min_size_mb: "float | None" = None,
+    max_size_mb: "float | None" = None,
+    expected_arrival: "str | None" = None,
+    arrival_tolerance_min: int = 15,
 ) -> str:
     """Insert a client and return its landing folder name (e.g. "northwind-traders").
 
     file_types are the types the client may send (labels from checks.FILE_TYPES).
     sources are where its files come from ("Shared folder", "SharePoint"); site and folder
-    are only used for SharePoint.
+    are only used for SharePoint. The size limits (MB) and expected_arrival ("HH:MM", UTC,
+    with arrival_tolerance_min minutes of grace) are optional validation rules.
     run_time is "HH:MM" (UTC). run_day is the weekday (0=Mon) for Weekly or the
     day of month for Monthly. Raises ClientExistsError on a duplicate client name.
     """
@@ -271,10 +347,12 @@ def add_client(
             cur = conn.execute(
                 """INSERT INTO clients
                    (client_name, sharepoint_site, folder_path, expected_file, file_types, sources,
-                    frequency, run_time, run_day, auto_run)
-                   VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?)""",
+                    frequency, run_time, run_day, auto_run,
+                    min_size_mb, max_size_mb, expected_arrival, arrival_tolerance_min)
+                   VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (name, site, folder, ",".join(file_types), ",".join(sources or ["Shared folder"]),
-                 frequency, run_time, run_day, int(auto_run)),
+                 frequency, run_time, run_day, int(auto_run),
+                 min_size_mb, max_size_mb, expected_arrival, arrival_tolerance_min),
             )
             return _assign_folder_name(conn, cur.lastrowid, name)
     except sqlite3.IntegrityError as exc:
@@ -430,6 +508,8 @@ def add_file(
     reason: "str | None" = None,
     source: "str | None" = None,
     source_key: "str | None" = None,
+    checks: "list | None" = None,
+    content_hash: "str | None" = None,
 ) -> int:
     """Record a file received from a client and return its id."""
     now = _now()
@@ -437,10 +517,11 @@ def add_file(
         cur = conn.execute(
             """INSERT INTO files
                (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
-                sha256, status, stage, reason, source, source_key, received_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                sha256, content_hash, status, stage, reason, source, source_key, checks, received_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
-             sha256, status, stage, reason, source, source_key, now, now),
+             sha256, content_hash or sha256, status, stage, reason, source, source_key,
+             json.dumps(checks) if checks is not None else None, now, now),
         )
         return cur.lastrowid
 
@@ -451,15 +532,30 @@ def update_file(
     stored_name: "str | None" = None,
     stage: "str | None" = None,
     reason: "str | None" = None,
+    checks: "list | None" = None,
 ) -> None:
     """Move a file's record to a new status (raw -> processed / failed)."""
     with _connect() as conn:
         conn.execute(
             """UPDATE files SET status = ?, stored_name = COALESCE(?, stored_name),
-                      stage = ?, reason = ?, updated_at = ?
+                      stage = ?, reason = ?, checks = COALESCE(?, checks), updated_at = ?
                WHERE id = ?""",
-            (status, stored_name, stage, reason, _now(), file_id),
+            (status, stored_name, stage, reason,
+             json.dumps(checks) if checks is not None else None, _now(), file_id),
         )
+
+
+def find_earlier_copy(client_id: int, content_hash: str, before_id: int) -> "dict | None":
+    """An earlier file of this client with the same content that was kept (raw or processed)."""
+    with _connect() as conn:
+        row = conn.execute(
+            """SELECT * FROM files
+               WHERE client_id = ? AND (content_hash = ? OR (content_hash IS NULL AND sha256 = ?))
+                     AND id < ? AND status IN ('raw', 'processed')
+               ORDER BY id LIMIT 1""",
+            (client_id, content_hash, content_hash, before_id),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def find_file(client_id: int, original_name: str, sha256: str) -> "dict | None":
@@ -514,3 +610,143 @@ def scheduler_last_seen() -> "datetime | None":
     with _connect() as conn:
         row = conn.execute("SELECT last_seen FROM scheduler_status WHERE id = 1").fetchone()
     return datetime.fromisoformat(row["last_seen"]) if row else None
+
+
+# --------------------------------------------------------------------------
+# Exceptions
+# --------------------------------------------------------------------------
+_EXCEPTION_COLUMNS = {
+    "reason", "status", "attempts", "next_retry_at", "escalated_at", "file_id", "recommended_action",
+}
+
+
+def create_exception(
+    client_id: int,
+    type: str,
+    reason: str,
+    recommended_action: str,
+    retryable: bool,
+    status: str,
+    max_attempts: int = 0,
+    next_retry_at: "str | None" = None,
+    file_name: "str | None" = None,
+    file_id: "int | None" = None,
+    source: "str | None" = None,
+    run_id: "int | None" = None,
+    escalated: bool = False,
+) -> int:
+    now = _now()
+    with _connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO exceptions
+               (client_id, type, file_name, file_id, source, reason, recommended_action, retryable, status,
+                attempts, max_attempts, next_retry_at, run_id, created_at, updated_at, escalated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
+            (client_id, type, file_name, file_id, source, reason, recommended_action, int(retryable), status,
+             max_attempts, next_retry_at, run_id, now, now, now if escalated else None),
+        )
+        return cur.lastrowid
+
+
+def update_exception(exception_id: int, **fields) -> None:
+    unknown = set(fields) - _EXCEPTION_COLUMNS
+    if unknown:
+        raise ValueError(f"Unknown exception fields: {sorted(unknown)}")
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    with _connect() as conn:
+        conn.execute(
+            f"UPDATE exceptions SET {assignments}{', ' if assignments else ''}updated_at = ? WHERE id = ?",
+            (*fields.values(), _now(), exception_id),
+        )
+
+
+def resolve_exception(exception_id: int, resolution: str) -> None:
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE exceptions SET status = 'resolved', resolved_at = ?, resolution = ?,
+                      next_retry_at = NULL, updated_at = ?
+               WHERE id = ?""",
+            (now, resolution, now, exception_id),
+        )
+
+
+def add_exception_event(exception_id: int, event: str, detail: "str | None" = None) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO exception_events (exception_id, at, event, detail) VALUES (?, ?, ?, ?)",
+            (exception_id, _now(), event, detail),
+        )
+
+
+def open_exceptions(client_id: int) -> "list[dict]":
+    """The client's exceptions that are not resolved yet."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM exceptions WHERE client_id = ? AND status != 'resolved' ORDER BY id", (client_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_exception(exception_id: int) -> "dict | None":
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM exceptions WHERE id = ?", (exception_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_exceptions(view: str = "active", limit: int = 200) -> "list[dict]":
+    """Exceptions for the dashboard, newest activity first. view: 'active', 'resolved' or 'all'."""
+    where = {"active": "WHERE e.status != 'resolved'", "resolved": "WHERE e.status = 'resolved'"}.get(view, "")
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""SELECT e.*, c.client_name
+                FROM exceptions e JOIN clients c ON c.id = e.client_id
+                {where} ORDER BY e.updated_at DESC, e.id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def exception_events(exception_id: int) -> "list[dict]":
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM exception_events WHERE exception_id = ? ORDER BY id", (exception_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def exception_counts() -> dict:
+    """{'escalated': n, 'retrying': n, 'open': n, 'resolved': n}"""
+    counts = {"escalated": 0, "retrying": 0, "open": 0, "resolved": 0}
+    with _connect() as conn:
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM exceptions GROUP BY status"):
+            counts[row["status"]] = row["n"]
+    return counts
+
+
+def due_retries(now_iso: str) -> "list[dict]":
+    """Exceptions whose automatic retry is due."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM exceptions WHERE status = 'retrying' AND next_retry_at IS NOT NULL AND next_retry_at <= ?",
+            (now_iso,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def claim_retries(client_id: int, next_retry_at: str) -> None:
+    """A retry run has started for the client: push its pending retries out so they aren't started twice."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE exceptions SET next_retry_at = ?, updated_at = ? WHERE client_id = ? AND status = 'retrying'",
+            (next_retry_at, _now(), client_id),
+        )
+
+
+def exceptions_signature() -> tuple:
+    """A small fingerprint that changes whenever any exception changes (used for live refresh)."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(updated_at), '') FROM exceptions"
+        ).fetchone()
+    return tuple(row)

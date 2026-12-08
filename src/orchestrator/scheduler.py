@@ -1,5 +1,5 @@
 """
-One scheduler pass ("tick"): decide which clients are due and start their runs.
+One scheduler pass ("tick"): start the runs that are due, then the retries that are due.
 
 The rules, for every client with auto-run on:
   1. Find its latest schedule slot that is not older than the client itself.
@@ -7,6 +7,7 @@ The rules, for every client with auto-run on:
   3. If we are within the grace window of the slot, start the run.
   4. Otherwise the slot was missed (e.g. the orchestrator was down): record it.
 
+Retries: an exception with a retry due (see exceptions.py) gets a "retry" run for its client.
 State lives in the database, so restarting the orchestrator never loses or repeats a run.
 """
 
@@ -15,7 +16,7 @@ import os
 from concurrent.futures import Executor
 from datetime import datetime, timedelta, timezone
 
-from ingestion import database, schedule, service
+from ingestion import database, exceptions, schedule, service
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +30,35 @@ def _created_at(client: dict) -> datetime:
 
 
 def tick(now: datetime, executor: Executor) -> None:
+    clients = database.get_clients()
+    _start_due_runs(now, executor, clients)
+    _start_due_retries(now, executor, clients)
+
+
+def _start_due_retries(now: datetime, executor: Executor, clients: list) -> None:
+    """Start one retry run for every client that has an automatic retry due."""
+    by_id = {c["id"]: c for c in clients}
+    _, delay = exceptions.retry_policy()
+
+    for client_id in sorted({e["client_id"] for e in database.due_retries(now.isoformat(timespec="seconds"))}):
+        client = by_id.get(client_id)
+        if client is None:
+            continue
+        try:
+            run_id = service.begin_run(client, service.RETRY)
+        except service.RunInProgressError:
+            continue   # still busy: it will be picked up again on a later cycle
+        # Push the pending retries out so they can't be started twice if this run is slow.
+        database.claim_retries(client_id, (now + delay).isoformat(timespec="seconds"))
+        logger.info("%s: starting retry run #%s", client["name"], run_id)
+        future = executor.submit(service.execute_run, client, run_id)
+        future.add_done_callback(lambda f, name=client["name"]: _log_outcome(name, f))
+
+
+def _start_due_runs(now: datetime, executor: Executor, clients: list) -> None:
     grace = grace_period()
 
-    for client in database.get_clients():
+    for client in clients:
         if not client["auto_run"]:
             continue
 

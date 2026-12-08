@@ -8,6 +8,7 @@ Excel workbook, or a .pdf that is a complete PDF).
 """
 
 import csv
+import hashlib
 import io
 import json
 import xml.etree.ElementTree as ET
@@ -27,6 +28,40 @@ FILE_TYPES = {
 _EXTENSION_TO_TYPE = {ext: label for label, exts in FILE_TYPES.items() for ext in exts}
 
 _OLE2_HEADER = bytes.fromhex("D0CF11E0A1B11AE1")   # legacy .xls / .doc files
+
+
+# Office files (.xlsx, .xlsm, .docx) are zip packages. Storage systems such as SharePoint can add
+# or rewrite metadata parts inside them, so identical documents may differ byte for byte.
+_OOXML_SUFFIXES = {".xlsx", ".xlsm", ".docx"}
+_METADATA_PREFIXES = ("docprops/", "customxml/", "_rels/")
+
+
+def content_fingerprint(path: Path, suffix: str, raw_sha256: str) -> str:
+    """An id for what a file *contains*, used to spot duplicates.
+
+    For Office files it is a hash of the document parts only (sheets, strings, styles, ...),
+    ignoring metadata (docProps, customXml, relationships, content types), the order of the parts
+    and zip timestamps. So the same workbook is recognised even after SharePoint has tagged it.
+    For every other file type it is simply the SHA-256 of the bytes.
+    """
+    if suffix.lower() not in _OOXML_SUFFIXES:
+        return raw_sha256
+    try:
+        digest = hashlib.sha256()
+        with zipfile.ZipFile(path) as package:
+            for name in sorted(package.namelist()):
+                lowered = name.lower()
+                if name.endswith("/") or lowered.startswith(_METADATA_PREFIXES) \
+                        or lowered.endswith(".rels") or lowered == "[content_types].xml":
+                    continue
+                part = hashlib.sha256()
+                with package.open(name) as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        part.update(chunk)
+                digest.update(name.encode("utf-8") + b"\0" + part.digest())
+        return "ooxml:" + digest.hexdigest()
+    except (zipfile.BadZipFile, OSError):
+        return raw_sha256   # not a readable package: the format check will deal with it
 
 
 def type_for_name(name: str) -> "str | None":
@@ -153,4 +188,4 @@ def format_check(path: Path, file_type: str) -> "str | None":
             return "File is empty (0 bytes)"
         return _CHECKS[file_type](path)
     except OSError as exc:
-        return f"Couldn't read the file ({exc.strerror or exc.__class__.__name__})"  
+        return f"Couldn't read the file ({exc.strerror or exc.__class__.__name__})"

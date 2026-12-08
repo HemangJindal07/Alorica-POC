@@ -1,37 +1,43 @@
 """
-Step 2 of a run: take the files that landed in raw/ and finish them.
+Step 2 of a run: validate the files that landed in raw/ and finish them.
 
 For every file waiting in raw/:
 
-    1. Format check   (checks.format_check: is the content really what its extension says?)
-    2. passed  -> rename to  <client>_<source>_<yyyymmdd>[_<hhmmss>]<ext>, move to processed/
-       failed  -> move to failed/
-    3. the `files` record is updated with the new status, name and reason.
+    1. Validation: all checks are evaluated (type, duplicate, size, arrival, format; see validation.py)
+    2. every check passed -> rename to <client>_<source>_<yyyymmdd>[_<hhmmss>]<ext>, move to processed/
+       any check failed   -> move to failed/ (it does not go any further)
+    3. the `files` record is updated with the new status, name, reason and the full check results.
 
 Naming: <client>_<source>_<date>, where <source> is "source" for the shared folder and
-"sharepoint" for SharePoint. A single file that day is  centrene_source_20261204.xlsx . When more than one
-file comes (several in the same run, or one already processed earlier today) the time
-is added:  centrene_source_20261204_103015.xlsx . If that name is taken, the time moves on
+"sharepoint" for SharePoint. A single file that day is  centrene_source_20261204.xlsx .
+When more than one file comes (several in the same run, or one already processed earlier today)
+the time is added:  centrene_source_20261204_103015.xlsx . If that name is taken, the time moves on
 to the next free second, so every name stays unique and keeps the same format.
 """
 
 import shutil
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from . import checks, database, landing
+from . import database, landing, validation
 from .acquisition import FAILED, PROCESSED, RAW, AcquisitionResult, FileResult, unique_path
 from .sources import NAME_TOKEN, SHARED_FOLDER
 
 
-def _move_to_failed(f: FileResult, source, failed_dir, reason: str) -> None:
+def _move_to_failed(f: FileResult, path: Path, failed_dir: Path, results: list) -> None:
+    first_failure = next(c for c in results if c.status == validation.FAIL)
+    reason = validation.failure_summary(results)
     target = unique_path(failed_dir / f.stored_name)
-    shutil.move(str(source), str(target))
-    database.update_file(f.file_id, FAILED, stored_name=target.name, stage="format_check", reason=reason)
-    f.status, f.stored_name, f.detail = FAILED, target.name, f"Format check failed: {reason}"
+    shutil.move(str(path), str(target))
+    database.update_file(
+        f.file_id, FAILED, stored_name=target.name, stage=f"{first_failure.name}_check",
+        reason=reason, checks=f.checks,
+    )
+    f.status, f.stored_name, f.detail = FAILED, target.name, reason
 
 
 def process(client: dict, result: AcquisitionResult) -> None:
-    """Run the format check on every file waiting in raw/ and move it to processed/ or failed/.
+    """Validate every file waiting in raw/ and move it to processed/ or failed/.
 
     Updates the FileResult objects in `result` in place.
     """
@@ -42,14 +48,18 @@ def process(client: dict, result: AcquisitionResult) -> None:
 
     waiting = sorted((f for f in result.files if f.status == RAW), key=lambda f: f.name)
 
-    # 1. Format check
+    # 1. Validation
     passed = []
     for f in waiting:
         path = raw_dir / f.stored_name
         try:
-            reason = checks.format_check(path, f.file_type)
-            if reason:
-                _move_to_failed(f, path, failed_dir, reason)
+            results = validation.run_checks(
+                client, f.file_type, Path(f.name).suffix.lower(), f.file_id, f.content_hash or f.sha256, f.size_bytes,
+                datetime.fromisoformat(f.received_at), path,
+            )
+            f.checks = [c.to_dict() for c in results]
+            if any(c.status == validation.FAIL for c in results):
+                _move_to_failed(f, path, failed_dir, results)
             else:
                 passed.append((f, path))
         except OSError as exc:   # the record stays "raw", so the next run picks it up again
@@ -83,5 +93,6 @@ def process(client: dict, result: AcquisitionResult) -> None:
             except OSError as exc:
                 f.status, f.detail = FAILED, f"Couldn't move the file to processed ({exc.strerror or exc.__class__.__name__})"
                 continue
-            database.update_file(f.file_id, PROCESSED, stored_name=target.name)
-            f.status, f.stored_name, f.detail = PROCESSED, target.name, f"Renamed to {target.name}"
+            database.update_file(f.file_id, PROCESSED, stored_name=target.name, checks=f.checks)
+            f.status, f.stored_name = PROCESSED, target.name
+            f.detail = f"Passed all checks. Renamed to {target.name}"

@@ -27,7 +27,14 @@ SOURCE_DIR = PROJECT_ROOT / "source"
 
 
 class SourceError(Exception):
-    """A source couldn't be read (folder missing, SharePoint unreachable, ...)."""
+    """A source couldn't be read (folder missing, SharePoint unreachable, ...).
+
+    kind is "auth" for sign-in / access problems, "unavailable" otherwise.
+    """
+
+    def __init__(self, message: str, kind: str = "unavailable") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 @dataclass
@@ -40,6 +47,7 @@ class SourceFile:
 
 @dataclass
 class SourceListing:
+    source: str                          # SHARED_FOLDER | SHAREPOINT
     label: str                           # for messages, e.g. "source/Centene"
     files: list = field(default_factory=list)
 
@@ -73,7 +81,7 @@ def _copy_with_hash(source_path: Path, destination: Path) -> str:
 
 def _list_shared_folder(client: dict) -> SourceListing:
     folder = find_source_dir(client["name"])
-    listing = SourceListing(label=folder.relative_to(PROJECT_ROOT).as_posix())
+    listing = SourceListing(SHARED_FOLDER, label=folder.relative_to(PROJECT_ROOT).as_posix())
     for path in sorted(folder.iterdir()):
         if not path.is_file() or _ignored(path.name):
             continue
@@ -100,18 +108,18 @@ def _list_sharepoint(client: dict) -> SourceListing:
         sp = sharepoint.SharePointClient()
         items = sp.list_files(site, folder_path)
     except sharepoint.SharePointError as exc:
-        raise SourceError(str(exc)) from exc
+        raise SourceError(str(exc), exc.kind) from exc
 
     def fetcher(item: dict) -> Callable[[Path], str]:
         def fetch(destination: Path) -> str:
             try:
                 return sp.download(item["drive_id"], item["id"], destination)
             except sharepoint.SharePointError as exc:
-                raise SourceError(str(exc)) from exc
+                raise SourceError(str(exc), exc.kind) from exc
 
         return fetch
 
-    listing = SourceListing(label=f"SharePoint: {site} / {folder_path}")
+    listing = SourceListing(SHAREPOINT, label=f"SharePoint: {site} / {folder_path}")
     for item in sorted(items, key=lambda i: i["name"]):
         if not _ignored(item["name"]):
             listing.files.append(SourceFile(item["name"], SHAREPOINT, item["key"], fetcher(item)))

@@ -46,8 +46,19 @@ LIBRARY_ALIASES = {"shared documents": "documents"}
 _token_lock = threading.Lock()
 
 
+AUTH, UNAVAILABLE = "auth", "unavailable"
+
+
 class SharePointError(Exception):
-    """Any problem reaching or reading from SharePoint, with a message safe to show the analyst."""
+    """Any problem reaching or reading from SharePoint, with a message safe to show the analyst.
+
+    kind is AUTH for sign-in / access problems (needs a person to fix them) or UNAVAILABLE
+    for everything else (worth retrying).
+    """
+
+    def __init__(self, message: str, kind: str = UNAVAILABLE) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def default_site() -> str:
@@ -65,7 +76,7 @@ def _settings() -> dict:
     missing = [k for k in REQUIRED_SETTINGS if not os.environ.get(k)]
     if missing:
         raise SharePointError(
-            f"SharePoint isn't configured (missing: {', '.join(missing)}). Add them to the .env file."
+            f"SharePoint isn't configured (missing: {', '.join(missing)}). Add them to the .env file.", AUTH
         )
     return {k: os.environ[k] for k in REQUIRED_SETTINGS}
 
@@ -122,7 +133,7 @@ def _access_token() -> str:
         if cache.has_state_changed:
             _save_cache(cache)
     if not result or "access_token" not in result:
-        raise SharePointError(f"SharePoint sign-in is missing or has expired. {SIGN_IN_HINT}")
+        raise SharePointError(f"SharePoint sign-in is missing or has expired. {SIGN_IN_HINT}", AUTH)
     return result["access_token"]
 
 
@@ -146,18 +157,18 @@ class SharePointClient:
         except requests.RequestException as exc:
             raise SharePointError(f"Couldn't reach SharePoint ({exc.__class__.__name__}).") from exc
 
-        problem = None
+        problem, kind = None, UNAVAILABLE
         if resp.status_code == 404:
             problem = not_found
         elif resp.status_code == 401:
-            problem = f"SharePoint rejected the sign-in. {SIGN_IN_HINT}"
+            problem, kind = f"SharePoint rejected the sign-in. {SIGN_IN_HINT}", AUTH
         elif resp.status_code == 403:
-            problem = "SharePoint denied access. Ask IT to check the app's access to this site and library."
+            problem, kind = "SharePoint denied access. Ask IT to check the app's access to this site and library.", AUTH
         elif resp.status_code >= 400:
             problem = f"SharePoint returned an error (HTTP {resp.status_code}). Try again shortly."
         if problem:
             resp.close()
-            raise SharePointError(problem)
+            raise SharePointError(problem, kind)
         return resp
 
     def site_id(self, site: str) -> str:
@@ -215,7 +226,7 @@ class SharePointClient:
             items = self.children(drive_id, subpath)
         except SharePointError as exc:
             if "was not found" in str(exc) and subpath:
-                raise SharePointError(f"Folder “{folder_path}” was not found on “{site}”.") from exc
+                raise SharePointError(f"Folder “{folder_path}” was not found on “{site}”.", exc.kind) from exc
             raise
         return [
             {
