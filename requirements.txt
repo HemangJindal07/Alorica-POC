@@ -2,3 +2,4 @@ streamlit
 tzdata
 msal
 python-dotenv
+requests

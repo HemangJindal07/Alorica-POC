@@ -21,6 +21,6 @@ source/
 generated_data/
 Sample/
 
-# Environment Variables
+# Environment Variables and sign-in tokens
 .env
-
+data/sharepoint_token_cache.json

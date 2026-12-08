@@ -62,6 +62,7 @@ def execute_run(client: dict, run_id: int) -> dict:
                         "status": f.status,
                         "detail": f.detail,
                         "stored_name": f.stored_name,
+                        "source": f.source,
                     }
                     for f in result.files
                 ],

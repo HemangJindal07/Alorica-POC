@@ -8,7 +8,8 @@ Two ways to acquire a client's files, both through ingestion.service.run_feed:
   * automatically  - the orchestrator (src/orchestrator/main.py) runs the client at its scheduled time
   * manually       - the analyst clicks "Start acquisition"
 
-Each run receives the files in source/<client>/: accepted file types go to
+Each run receives the files waiting at the client's sources (a shared folder, a
+SharePoint library, or both): accepted file types go to
 landing/<client>/raw/ (other types to failed/), then a format check decides
 whether the file is renamed and moved to processed/ or moved to failed/.
 Every file is recorded in the database and the latest run is shown under the
@@ -28,7 +29,8 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # makes the `ingestion` package importable
 
-from ingestion import acquisition, checks, database, landing, schedule, service  # noqa: E402
+from ingestion import acquisition, checks, database, landing, schedule, service, sharepoint  # noqa: E402
+from ingestion.sources import ALL_SOURCES, SHAREPOINT, SHARED_FOLDER  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +226,7 @@ st.markdown(
     .res-file { font-family: 'IBM Plex Mono', monospace; font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .res-detail { color: var(--muted); font-size: 0.85rem; }
     .res-type { color: var(--muted); font-size: 0.82rem; }
-    .res-source { color: var(--muted); font-size: 0.8rem; padding: 0.1rem 0 0.4rem 0; }
+    .res-src { color: var(--muted); font-size: 0.75rem; margin-top: 0.1rem; }
     .pill { display: inline-block; width: fit-content; font-size: 0.75rem; font-weight: 500; padding: 0.15rem 0.6rem; border-radius: 999px; }
     .pill-processed, .pill-transferred { background: #E7F6EC; color: #157F3B; }
     .pill-failed      { background: #FDECEC; color: #B42318; }
@@ -234,6 +236,9 @@ st.markdown(
     /* ---- Schedule / auto-run ---- */
     .cell { min-width: 0; }
     .source-top .src-text { overflow: hidden; text-overflow: ellipsis; }
+    .cell .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .src + .src { margin-top: 0.45rem; }
+    .sp-folder { background: #475467; }
     .sched-next { color: var(--muted); font-size: 0.82rem; margin-top: 0.15rem; }
     .sched-next.off { color: #98A2B3; }
 
@@ -257,12 +262,22 @@ st.markdown(
 def save_client() -> None:
     """'Save client' callback: validate, store in the database and create the landing folders."""
     ss = st.session_state
-    name, site, folder = (ss[k].strip() for k in ("f_name", "f_site", "f_folder"))
+    name = ss["f_name"].strip()
+    chosen_sources = [src for src in ALL_SOURCES if src in ss["f_sources"]]   # keep the standard order
+    uses_sharepoint = SHAREPOINT in chosen_sources
+    site = ss.get("f_site", "").strip() if uses_sharepoint else ""
+    folder = ss.get("f_folder", "").strip() if uses_sharepoint else ""
     file_types = [t for t in checks.FILE_TYPES if t in ss["f_types"]]   # keep the standard order
     frequency = ss["f_freq"]
 
-    if not all([name, site, folder]):
-        ss.form_error = "Fill in the client name, SharePoint site and folder path."
+    if not name:
+        ss.form_error = "Enter the client name."
+        return
+    if not chosen_sources:
+        ss.form_error = "Select at least one source."
+        return
+    if uses_sharepoint and not (site and folder):
+        ss.form_error = "Enter the SharePoint site and folder path."
         return
     if not file_types:
         ss.form_error = "Select at least one file type."
@@ -271,7 +286,8 @@ def save_client() -> None:
     run_day = {"Weekly": ss.get("f_day_weekly"), "Monthly": ss.get("f_day_monthly")}.get(frequency)
     try:
         folder_name = database.add_client(
-            name, site, folder, file_types, frequency, ss["f_time"].strftime("%H:%M"), run_day, ss["f_auto"]
+            name, site, folder, file_types, frequency, ss["f_time"].strftime("%H:%M"), run_day, ss["f_auto"],
+            sources=chosen_sources,
         )
     except database.ClientExistsError:
         ss.form_error = f"A client named “{name}” already exists."
@@ -324,8 +340,24 @@ with st.sidebar:
         with st.container(border=True):
             st.markdown('<p class="side-form-title">New client</p>', unsafe_allow_html=True)
             st.text_input("Client name", key="f_name", placeholder="e.g. Contoso Ltd.")
-            st.text_input("SharePoint site", key="f_site", placeholder="e.g. Contoso-DataExchange")
-            st.text_input("Folder path", key="f_folder", placeholder="e.g. Shared Documents / Outbound")
+            chosen = st.multiselect(
+                "Sources",
+                ALL_SOURCES,
+                key="f_sources",
+                placeholder="Where do this client's files come from?",
+                help="Shared folder: files in source/<Client name>/. SharePoint: a document library on SharePoint.",
+            )
+            if SHAREPOINT in chosen:
+                library = sharepoint.default_library() or "Library"
+                st.text_input(
+                    "SharePoint site", key="f_site", value=sharepoint.default_site(),
+                    placeholder="e.g. Alorica-POC",
+                    help="The site name in its URL: https://<tenant>.sharepoint.com/sites/<this part>",
+                )
+                st.text_input(
+                    "SharePoint folder", key="f_folder", placeholder=f"e.g. {library} / Client name",
+                    help="The document library, then the folder: <Library> / <Folder>",
+                )
             st.multiselect(
                 "File types",
                 list(checks.FILE_TYPES),
@@ -466,17 +498,17 @@ def render_results(client: dict, run: dict) -> None:
         rows = "".join(
             f"""
             <div class="res-row">
-                <div class="res-file" title="{html.escape(f['name'])}">{html.escape(f['name'])}</div>
+                <div style="min-width:0">
+                    <div class="res-file" title="{html.escape(f['name'])}">{html.escape(f['name'])}</div>
+                    <div class="res-src">{html.escape(f.get('source') or '')}</div>
+                </div>
                 <div class="res-type">{html.escape(f.get('type') or '-')}</div>
                 <div><span class="pill pill-{f['status']}">{STATUS_LABEL.get(f['status'], f['status'].title())}</span></div>
                 <div class="res-detail{' res-failed-detail' if f['status'] == acquisition.FAILED else ''}">{html.escape(f['detail'])}</div>
             </div>"""
             for f in details["files"]
         )
-        st.markdown(
-            f'<div class="res-source">Source: {html.escape(details["source"])}/</div>{rows}',
-            unsafe_allow_html=True,
-        )
+        st.markdown(rows, unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------------
@@ -489,6 +521,21 @@ for client in visible_clients:
     name = html.escape(client["name"])
     site = html.escape(client["site"])
     folder = html.escape(client["folder"])
+
+    # Source cell: one block per source the client uses
+    source_blocks = ""
+    for source in client["sources"]:
+        if source == SHAREPOINT:
+            source_blocks += (
+                '<div class="src"><div class="source-top"><span class="sp-dot">S</span>'
+                f'<span class="src-text">SharePoint &middot; {site}</span></div><div class="sub" title="{folder}">{folder}</div></div>'
+            )
+        elif source == SHARED_FOLDER:
+            source_blocks += (
+                '<div class="src"><div class="source-top"><span class="sp-dot sp-folder">F</span>'
+                f'<span class="src-text">Shared folder</span></div><div class="sub">source/{name}</div></div>'
+            )
+    source_blocks = source_blocks or '<div class="sub">No source set</div>'
     chips = "".join(f'<span class="chip">{html.escape(t)}</span>' for t in client["file_types"]) or (
         '<span class="sub">None set</span>'
     )
@@ -517,12 +564,7 @@ for client in visible_clients:
         )
 
         c_source.markdown(
-            f"""
-            <div class="cell">
-                <div class="source-top"><span class="sp-dot">S</span><span class="src-text">SharePoint &middot; {site}</span></div>
-                <div class="sub">{folder}</div>
-            </div>
-            """,
+            f'<div class="cell">{source_blocks}</div>',
             unsafe_allow_html=True,
         )
 

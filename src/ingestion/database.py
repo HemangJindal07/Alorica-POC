@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS clients (
     run_day         INTEGER,                    -- weekly: 0=Mon..6=Sun, monthly: day of month, daily: NULL
     auto_run        INTEGER NOT NULL DEFAULT 0, -- 1 = the orchestrator runs this client automatically
     file_types      TEXT,                       -- accepted types, comma-separated, e.g. 'Excel,PDF'
+    sources         TEXT,                       -- where files come from, comma-separated: 'Shared folder,SharePoint'
     created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP   -- UTC
 );
 
@@ -67,6 +68,8 @@ CREATE TABLE IF NOT EXISTS files (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id     INTEGER NOT NULL REFERENCES clients(id),
     run_id        INTEGER REFERENCES runs(id),
+    source        TEXT,                         -- 'Shared folder' | 'SharePoint'
+    source_key    TEXT,                         -- identifies the exact version at the source (skips re-downloads)
     original_name TEXT NOT NULL,                -- name as received from the source
     stored_name   TEXT NOT NULL,                -- current name on disk (renamed once processed)
     file_type     TEXT,                         -- 'Excel', 'PDF', ... (NULL if unrecognised)
@@ -146,6 +149,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
             (checks.type_for_name(row["expected_file"] or "") or "", row["id"]),
         )
 
+    if "sources" not in columns:
+        conn.execute("ALTER TABLE clients ADD COLUMN sources TEXT")
+    # Clients created before sources existed read from the shared folder.
+    conn.execute("UPDATE clients SET sources = 'Shared folder' WHERE sources IS NULL")
+
+    file_columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
+    if "source" not in file_columns:
+        conn.execute("ALTER TABLE files ADD COLUMN source TEXT")
+    if "source_key" not in file_columns:
+        conn.execute("ALTER TABLE files ADD COLUMN source_key TEXT")
+    conn.execute("UPDATE files SET source = 'Shared folder' WHERE source IS NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_source_key ON files(client_id, source, source_key)")
+
     run_columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
     if "transferred" in run_columns and "processed" not in run_columns:
         conn.execute("ALTER TABLE runs RENAME COLUMN transferred TO processed")
@@ -198,8 +214,8 @@ def init_db() -> None:
         if is_new and SEED_CLIENTS:
             conn.executemany(
                 """INSERT INTO clients
-                   (client_name, sharepoint_site, folder_path, file_types, frequency, run_time, run_day)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                   (client_name, sharepoint_site, folder_path, file_types, frequency, run_time, run_day, sources)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'Shared folder')""",
                 SEED_CLIENTS,
             )
         _migrate(conn)
@@ -214,6 +230,7 @@ def get_clients() -> list[dict]:
                       sharepoint_site AS site,
                       folder_path     AS folder,
                       file_types,
+                      sources,
                       frequency,
                       run_time,
                       folder_name,
@@ -226,6 +243,7 @@ def get_clients() -> list[dict]:
     for c in clients:
         c["auto_run"] = bool(c["auto_run"])
         c["file_types"] = [t for t in (c["file_types"] or "").split(",") if t]
+        c["sources"] = [t for t in (c["sources"] or "").split(",") if t]
     return clients
 
 
@@ -238,10 +256,13 @@ def add_client(
     run_time: str,
     run_day: "int | None" = None,
     auto_run: bool = True,
+    sources: "list[str] | None" = None,
 ) -> str:
     """Insert a client and return its landing folder name (e.g. "northwind-traders").
 
     file_types are the types the client may send (labels from checks.FILE_TYPES).
+    sources are where its files come from ("Shared folder", "SharePoint"); site and folder
+    are only used for SharePoint.
     run_time is "HH:MM" (UTC). run_day is the weekday (0=Mon) for Weekly or the
     day of month for Monthly. Raises ClientExistsError on a duplicate client name.
     """
@@ -249,10 +270,11 @@ def add_client(
         with _connect() as conn:
             cur = conn.execute(
                 """INSERT INTO clients
-                   (client_name, sharepoint_site, folder_path, expected_file, file_types,
+                   (client_name, sharepoint_site, folder_path, expected_file, file_types, sources,
                     frequency, run_time, run_day, auto_run)
-                   VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)""",
-                (name, site, folder, ",".join(file_types), frequency, run_time, run_day, int(auto_run)),
+                   VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?)""",
+                (name, site, folder, ",".join(file_types), ",".join(sources or ["Shared folder"]),
+                 frequency, run_time, run_day, int(auto_run)),
             )
             return _assign_folder_name(conn, cur.lastrowid, name)
     except sqlite3.IntegrityError as exc:
@@ -406,6 +428,8 @@ def add_file(
     status: str,
     stage: "str | None" = None,
     reason: "str | None" = None,
+    source: "str | None" = None,
+    source_key: "str | None" = None,
 ) -> int:
     """Record a file received from a client and return its id."""
     now = _now()
@@ -413,10 +437,10 @@ def add_file(
         cur = conn.execute(
             """INSERT INTO files
                (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
-                sha256, status, stage, reason, received_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                sha256, status, stage, reason, source, source_key, received_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (client_id, run_id, original_name, stored_name, file_type, extension, size_bytes,
-             sha256, status, stage, reason, now, now),
+             sha256, status, stage, reason, source, source_key, now, now),
         )
         return cur.lastrowid
 
@@ -447,6 +471,23 @@ def find_file(client_id: int, original_name: str, sha256: str) -> "dict | None":
             (client_id, original_name, sha256),
         ).fetchone()
     return dict(row) if row else None
+
+
+def find_file_by_key(client_id: int, source: str, source_key: str) -> "dict | None":
+    """The most recent record of this exact version of a file at a source (no download needed)."""
+    with _connect() as conn:
+        row = conn.execute(
+            """SELECT * FROM files WHERE client_id = ? AND source = ? AND source_key = ?
+               ORDER BY id DESC LIMIT 1""",
+            (client_id, source, source_key),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_file_source_key(file_id: int, source: str, source_key: str) -> None:
+    """Remember the source version of a file that was matched by content, so later runs skip it quickly."""
+    with _connect() as conn:
+        conn.execute("UPDATE files SET source = ?, source_key = ? WHERE id = ?", (source, source_key, file_id))
 
 
 def list_files(client_id: int, limit: int = 200) -> "list[dict]":
