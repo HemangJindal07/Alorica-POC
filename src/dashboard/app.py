@@ -525,6 +525,13 @@ with tab_acquisition:
     }
 
 
+    def compact(markup: str) -> str:
+        """Join HTML into one line. A blank line inside an HTML block ends it in Markdown, and whatever
+        follows is then shown as raw text, so rows must never contain an empty line (for example where an
+        optional piece such as the check badges is empty)."""
+        return "".join(line.strip() for line in markup.splitlines())
+
+
     def check_badges(check_list) -> str:
         """Small PASS / FAIL badges for the validation checks of a file (hover for expected vs actual)."""
         badges = ""
@@ -572,7 +579,7 @@ with tab_acquisition:
         details = run["details"]
         with st.expander(label, expanded=st.session_state.acq_focus == client["id"]):
             rows = "".join(
-                f"""
+                compact(f"""
                 <div class="res-row">
                     <div style="min-width:0">
                         <div class="res-file" title="{html.escape(f['name'])}">{html.escape(f['name'])}</div>
@@ -582,7 +589,7 @@ with tab_acquisition:
                     <div class="res-type">{html.escape(f.get('type') or '-')}</div>
                     <div><span class="pill pill-{f['status']}">{STATUS_LABEL.get(f['status'], f['status'].title())}</span></div>
                     <div class="res-detail{' res-failed-detail' if f['status'] == acquisition.FAILED else ''}">{html.escape(f['detail'])}</div>
-                </div>"""
+                </div>""")
                 for f in details["files"]
             )
             st.markdown(rows, unsafe_allow_html=True)
