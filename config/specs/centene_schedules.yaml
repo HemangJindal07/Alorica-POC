@@ -1,0 +1,316 @@
+# Drafted by the Layout Builder rules path (status draft): review and approve on the dashboard.
+schema_version: 1
+name: centene_schedules
+version: 1
+status: approved
+approval: {approved_by: "hemang", approved_on: '2026-12-13', edl_version: 2, via: "dashboard", role: sample, reviewed: true}
+description: Drafted by the Layout Builder rules path (no AI) from the client's EDL and 5 sample file(s). Every mapping, exclusion
+  and dropped item needs review.
+notes:
+- Drafted by code (rules path), compiled by code; never auto-approved.
+source:
+  producer: unknown (drafted)
+  sheet_index: 0
+  other_sheets: fail
+fingerprint:
+  title: Agent Schedules
+  header_labels:
+  - Date
+  - Start
+  - End
+  - Scheduled Activity
+  - Start
+  - End
+  header_cols:
+  - C
+  - D
+  - E
+  - F
+  - H
+  - K
+spans:
+  last_col: K
+  multiple_values_in_span: fail_on_data_rows
+parsing:
+  empty_string_is_empty: true
+  date_only_cell_is_midnight: true
+rows:
+- name: r_blank
+  kind: noise
+  when:
+    blank: true
+- name: r_section_title
+  kind: block_start
+  level: lvl_section
+  when:
+    col: B
+    equals: Agent Schedules
+  captures:
+  - col: B
+    regex: ^(?P<fld_section_title>Agent\ Schedules)$
+- name: r_report_date_range
+  kind: report_field
+  when:
+    col: B
+    regex: ^Date\ Range:.*$
+  captures:
+  - col: B
+    regex: ^Date\ Range:\s*(?P<fld_date_range_date>\d{1,2}/\d{1,2}/\d{2,4})\s*\-\s*(?P<fld_date_range_date_2>\d{1,2}/\d{1,2}/\d{2,4})\s*$
+- name: r_report_generation_date
+  kind: report_field
+  when:
+    col: B
+    regex: ^Generation\ Date:.*$
+  captures:
+  - col: B
+    regex: ^Generation\ Date:\s*(?P<fld_generation_date_date>\d{1,2}/\d{1,2}/\d{2,4})\s*(?P<fld_generation_date_time>\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm])\s*$
+- name: r_noise_b
+  kind: noise
+  when:
+    col: B
+    regex: ^(?:Report\ Parameters|Report\ By:|Activity\ code\ description:|Activity\ code\ icon:|New\ page\ after\ each\ agent:|Sort:|NICE\
+      Workforce\ Management).*$
+- name: r_column_header
+  kind: column_header
+  repeats: true
+  when:
+    matches_header: true
+- name: r_lvl_agent_header
+  kind: block_start
+  when:
+    col: B
+    regex: ^Agent:.*$
+  captures:
+  - col: B
+    regex: ^Agent:\s*(?P<fld_agent_id>\S+)(?P<fld_agent_text>.*)\s*$
+  level: lvl_agent
+- name: r_exclude_off
+  kind: exclude
+  data_like: false
+  description: The reference has no rows for days off (Start = "Off"); an agent whose only row is a day off has no CSV rows.
+  when:
+    all:
+    - col: D
+      equals: 'Off'
+    - col: C
+      regex: ^\d{1,2}/\d{1,2}/\d{2,4}$
+    - col: G
+      type: empty
+    - col: H
+      type: empty
+    - col: K
+      type: empty
+- name: r_data_row
+  kind: data
+  when:
+    all:
+    - col: G
+      type: text
+    - col: H
+      regex: ^\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm]$
+    - col: K
+      regex: ^\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm]$
+context:
+  levels:
+  - name: lvl_section
+    key:
+    - '#ordinal'
+    start_rule: r_section_title
+    continuation: none
+  - name: lvl_agent
+    key:
+    - fld_agent_id
+    start_rule: r_lvl_agent_header
+    continuation: adjacent_same_key
+    orphan:
+      name: r_orphan_lvl_agent_header
+      action: exclude_and_count
+output:
+  columns:
+  - name: Date
+    source:
+      span: Date
+    fill_down: lvl_agent
+    convert: passthrough
+    validate:
+      required: true
+      strptime: '%m/%d/%y'
+  - name: Agent ID
+    source:
+      field: fld_agent_id
+    convert: passthrough
+    validate:
+      required: true
+  - name: Agent Name
+    source:
+      field: fld_agent_text
+    convert: passthrough
+    validate:
+      required: true
+  - name: Schedule Start
+    source:
+      span: Start
+    fill_down: lvl_agent
+    convert:
+    - date:
+        input:
+        - '%I:%M %p'
+        output: '%H:%M'
+    validate:
+      required: true
+      strptime: '%H:%M'
+  - name: Schedule End
+    source:
+      span: End
+    fill_down: lvl_agent
+    convert:
+    - date:
+        input:
+        - '%I:%M %p'
+        output: '%H:%M'
+    validate:
+      required: true
+      strptime: '%H:%M'
+  - name: Activity
+    source:
+      span: Scheduled Activity
+    convert: passthrough
+    validate:
+      required: true
+  - name: Actual Start
+    source:
+      span: Start
+      occurrence: 2
+    convert:
+    - date:
+        input:
+        - '%I:%M %p'
+        output: '%H:%M'
+    validate:
+      required: true
+      strptime: '%H:%M'
+  - name: Actual End
+    source:
+      span: End
+      occurrence: 2
+    convert:
+    - date:
+        input:
+        - '%I:%M %p'
+        output: '%H:%M'
+    validate:
+      required: true
+      strptime: '%H:%M'
+csv:
+  encoding: utf-8
+  bom: true
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header:
+  - Date
+  - Agent ID
+  - Agent Name
+  - Schedule Start
+  - Schedule End
+  - Activity
+  - Actual Start
+  - Actual End
+  pad_to_lines: null
+feeds:
+- name: schedules
+  filename_regex: ^Centene_Schedules_\d{8}(_\d{2})?\.xlsx$
+  output_filename:
+    template: '{stem}.csv'
+references:
+  dir: null
+  files: []
+dropped:
+- name: drop_fields_1
+  reason: not in the client's EDL
+  covers:
+    fields:
+    - fld_date_range_date
+    - fld_date_range_date_2
+    - fld_generation_date_date
+    - fld_generation_date_time
+- name: drop_exclude_off_rows
+  reason: The reference has no rows for days off (Start = "Off"); an agent whose only row is a day off has no CSV rows.
+  covers:
+    rows:
+    - r_exclude_off
+- name: drop_section_titles
+  reason: The report title repeated at each section start; sections are numbered instead.
+  covers:
+    fields:
+    - fld_section_title
+- name: drop_orphan_lvl_agent_headers
+  reason: Repeated block headers with no rows under them (page breaks).
+  covers:
+    rows:
+    - r_orphan_lvl_agent_header
+checks:
+- name: chk_time_order_1
+  kind: time_order
+  start: Start#2
+  end: End#2
+  overnight_ok: true
+  on_equal: warn
+  origin: edl_business_check
+- name: chk_time_order_2
+  kind: time_order
+  start: Start#1
+  end: End#1
+  overnight_ok: true
+  on_equal: warn
+  origin: default_safety_check
+- name: chk_required_fields_3
+  kind: required_fields
+  fields:
+  - Date
+  - Agent ID
+  - Agent Name
+  - Schedule Start
+  - Schedule End
+  - Activity
+  - Actual Start
+  - Actual End
+  origin: default_safety_check
+- name: chk_report_date_consistency_4
+  kind: report_date_consistency
+  range_from: fld_date_range_date
+  range_to: fld_date_range_date_2
+  range_format: '%m/%d/%y'
+  data_date: Date
+  data_date_format:
+  - '%m/%d/%y'
+  origin: default_safety_check
+- name: chk_agent_blocks_are_distinct
+  kind: distinct_keys
+  level: lvl_agent
+edl: centene_agent_schedules
+clients:
+- centene
+drafted_by:
+  path: rules
+  by: layout-builder
+  at: '2026-12-13T23:09:47'
+  edl: centene_agent_schedules
+  edl_version: 2
+  samples:
+  - Centene_Schedules_20261123.xlsx
+  - Centene_Schedules_20261124.xlsx
+  - Centene_Schedules_20261125.xlsx
+  - Centene_Schedules_20261126.xlsx
+  - Centene_Schedules_20261127.xlsx
+  left_out: []
+  result: config/builder/centene_schedules/v1/result.json
+  layout_change: null
+  test_run:
+    Centene_Schedules_20261123.xlsx: pass
+    Centene_Schedules_20261124.xlsx: pass
+    Centene_Schedules_20261125.xlsx: pass
+    Centene_Schedules_20261126.xlsx: pass
+    Centene_Schedules_20261127.xlsx: pass
+  revision: 1
+  revision_reason: null

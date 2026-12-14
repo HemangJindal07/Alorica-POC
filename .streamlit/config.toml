@@ -1,0 +1,65 @@
+# Streamlit settings for this project (read when started from the project root).
+[server]
+address = "127.0.0.1"        # localhost only: the dashboard is never reachable from the network
+headless = true
+enableStaticServing = true   # src/dashboard/static: the fonts, served from this machine
+
+[browser]
+gatherUsageStats = false     # no telemetry leaves this machine
+serverAddress = "localhost"
+
+[client]
+toolbarMode = "minimal"      # no Deploy button or developer menu
+
+[theme]
+base = "light"
+primaryColor = "#1F3A5F"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F7"
+textColor = "#1B2430"
+linkColor = "#1F3A5F"
+borderColor = "#D9DDE3"
+dataframeBorderColor = "#E3E6EB"
+dataframeHeaderBackgroundColor = "#F4F5F7"
+showWidgetBorder = true
+baseRadius = "4px"
+buttonRadius = "4px"
+baseFontSize = 15
+font = "'IBM Plex Sans', system-ui, sans-serif"
+codeFont = "'IBM Plex Mono', ui-monospace, monospace"
+headingFontSizes = ["1.6rem", "1.25rem", "1.05rem", "1rem", "0.95rem", "0.9rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+metricValueFontSize = "1.4rem"
+redColor = "#A8322A"
+orangeColor = "#96600C"
+greenColor = "#2B6B4A"
+blueColor = "#1F3A5F"
+
+[theme.sidebar]
+backgroundColor = "#F4F5F7"
+secondaryBackgroundColor = "#FFFFFF"
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/ibm-plex-sans-latin-400-normal.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/ibm-plex-sans-latin-500-normal.woff2"
+weight = 500
+
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/ibm-plex-sans-latin-600-normal.woff2"
+weight = 600
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/ibm-plex-mono-latin-400-normal.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/ibm-plex-mono-latin-500-normal.woff2"
+weight = 500

@@ -5,6 +5,7 @@ venv/
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Local SQLite database (created automatically on first run)
 data/*.db
@@ -13,3 +14,73 @@ data/*.db-journal
 # Landing-zone data (client folders are created at runtime)
 landing/*
 !landing/.gitkeep
+
+# ---------------------------------------------------------------------------
+# CLIENT DATA: never commit. These folders hold client exports, analyst
+# reference CSVs and converter outputs (personal data).
+# ---------------------------------------------------------------------------
+Raw/
+Processed/
+reference/
+source/
+output/
+golden/
+scratch/
+
+# Spreadsheet and CSV files anywhere in the repo...
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.CSV
+*.XLSX
+*.XLS
+*.XLSM
+
+# ...except synthetic test fixtures (generated, no client data).
+!tests/fixtures/
+!tests/fixtures/**
+
+# EDL allowed-value lists are client vocabulary: local only (Step 6b)
+config/edl/local/
+
+# test coverage data
+.coverage
+.coverage.*
+coverage.json
+htmlcov/
+
+# Conversion mapping tables can hold client vocabulary: local only (use case 5)
+config/mappings/
+
+# Layout Builder results (labels, row types, test-run outcomes per client sample file): local only (LB-4)
+config/builder/
+
+# Synthetic demo (demo/make_demo.py): the generated config is committable (no client data);
+# generated inputs, expected CSVs, the mapping CSV (data files stay out of git) and run outputs are not.
+demo/input/
+demo/landing/
+demo/reference/
+demo/output/
+demo/config/mappings/
+
+# Parked files: not valid project configuration (e.g. a hand-written EDL draft that is not in the EDL schema); local only
+parked/
+
+# Secrets: API keys and local environment files, anywhere in the repo
+.env
+.env.*
+*.env
+.streamlit/secrets.toml
+
+# Loose reference documents at the repo root (not part of the tool)
+/*.docx
+~$*.docx
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.log

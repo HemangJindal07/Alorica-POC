@@ -1,0 +1,14 @@
+[run]
+source = src
+branch = True
+concurrency = multiprocessing
+parallel = True
+sigterm = True
+
+[report]
+show_missing = True
+skip_empty = True
+precision = 1
+exclude_also =
+    if __name__ == .__main__.:
+    raise NotImplementedError

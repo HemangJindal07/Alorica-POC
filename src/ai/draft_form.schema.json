@@ -1,0 +1,472 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Layout draft form (v2)",
+  "description": "A simple description of a report layout. The model never names rules, fields or levels: it refers to things as they appear in the sheet (ITEMS). Code generates all names and regexes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "title_repeats_per_section",
+    "header",
+    "report_lines",
+    "levels",
+    "noise_lines",
+    "totals",
+    "excludes",
+    "data_row",
+    "output",
+    "dropped",
+    "checks"
+  ],
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "title_repeats_per_section": {
+      "type": "boolean"
+    },
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "labels",
+        "cols",
+        "repeats",
+        "last_col"
+      ],
+      "properties": {
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repeats": {
+          "type": "boolean"
+        },
+        "last_col": {
+          "type": "string"
+        }
+      }
+    },
+    "report_lines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/line"
+      }
+    },
+    "levels": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/level"
+      }
+    },
+    "noise_lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "col",
+          "prefix"
+        ],
+        "properties": {
+          "col": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "totals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "level",
+          "line",
+          "numeric_columns"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "description": "Start label of the level whose block this totals line closes, e.g. 'Employee:'. '(report)' for a report-level (grand) totals line."
+          },
+          "line": {
+            "$ref": "#/$defs/line"
+          },
+          "numeric_columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Header columns holding numbers on this line."
+          },
+          "count_column": {
+            "type": "string",
+            "description": "Optional: the header column whose text states the block's number of rows (e.g. '3 orders')."
+          }
+        }
+      }
+    },
+    "excludes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "conditions",
+          "reason",
+          "sum_in_totals"
+        ],
+        "properties": {
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/condition"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sum_in_totals": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "data_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conditions"
+      ],
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        }
+      }
+    },
+    "output": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "item",
+          "fill_down",
+          "convert"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Output column name exactly as in the reference header."
+          },
+          "item": {
+            "type": "string",
+            "description": "A header column ('Start', 'Start#2') or a line field ('Agent:#1')."
+          },
+          "fill_down": {
+            "type": "string",
+            "description": "Start label of a level (e.g. 'Agent:') if the value is only on the first row of that block; else ''."
+          },
+          "convert": {
+            "enum": [
+              "passthrough",
+              "excel_general",
+              "datetime"
+            ]
+          }
+        }
+      }
+    },
+    "dropped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "reason"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "A header column, a line label (all its fields) or one line field ('From:#2')."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "level",
+          "columns",
+          "start",
+          "end",
+          "overnight_ok",
+          "items"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "block_totals",
+              "row_sum",
+              "time_order",
+              "text_totals",
+              "required_fields",
+              "report_date_consistency"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "description": "Start label of the level (block_totals, text_totals); else ''. '(report)' for a report-level totals line."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "block_totals: header columns summed per block. row_sum: term columns, then the total column LAST."
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "overnight_ok": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field",
+                "where_column",
+                "where_equals"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "where_column": {
+                  "type": "string"
+                },
+                "where_equals": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "tolerance": {
+            "type": "number",
+            "description": "Optional: allowed difference (block_totals, row_sum, text_totals)."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "required_fields: output columns that must never be empty."
+          },
+          "report_date": {
+            "type": "string",
+            "description": "report_date_consistency, single date: the line field holding the report date, e.g. 'Period:#1'."
+          },
+          "range_from": {
+            "type": "string",
+            "description": "report_date_consistency, range: line field with the first day."
+          },
+          "range_to": {
+            "type": "string",
+            "description": "report_date_consistency, range: line field with the last day."
+          },
+          "date_format": {
+            "type": "string",
+            "description": "report_date_consistency: strptime format of the report date field(s)."
+          },
+          "data_column": {
+            "type": "string",
+            "description": "report_date_consistency: the output column holding each row's date."
+          },
+          "data_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "report_date_consistency: strptime formats of that column's source text (date cells are read as they are)."
+          },
+          "origin": {
+            "enum": [
+              "default_safety_check",
+              "edl_business_check",
+              "layout"
+            ],
+            "description": "Optional: who asked for the check."
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "label_before",
+        "in_parentheses",
+        "trim"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "id_token",
+            "rest_of_text",
+            "date",
+            "time",
+            "number",
+            "text_until_label"
+          ]
+        },
+        "label_before": {
+          "type": "string"
+        },
+        "in_parentheses": {
+          "type": "boolean"
+        },
+        "trim": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "col",
+        "label",
+        "fields"
+      ],
+      "properties": {
+        "col": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cells"
+      ],
+      "properties": {
+        "cells": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cell"
+          }
+        }
+      }
+    },
+    "level": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "key",
+        "continuation",
+        "has_orphan_headers",
+        "context_lines"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/line"
+        },
+        "key": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Line fields identifying a block, e.g. ['Agent:#1'] (outer-level fields allowed)."
+        },
+        "continuation": {
+          "enum": [
+            "none",
+            "adjacent_same_key"
+          ]
+        },
+        "has_orphan_headers": {
+          "type": "boolean"
+        },
+        "context_lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "col",
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "col": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "number",
+            "datetime",
+            "date_text",
+            "time_text",
+            "yes_no",
+            "empty",
+            "equals"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

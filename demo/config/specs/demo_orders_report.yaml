@@ -1,0 +1,125 @@
+# Demo Client 1: report-style orders report (synthetic). Title, report date, region blocks, region totals.
+schema_version: 1
+name: demo_orders_report
+edl: demo_orders
+clients: [demo_client_1]          # a layout applies only to the clients listed here
+version: 1
+status: approved
+approval: {approved_by: "hemang", approved_on: '2026-12-11', edl_version: 1, via: "dashboard"}
+description: One CSV row per order line. Region and report date are read as context, not written.
+
+source:
+  producer: Synthetic demo report
+  sheet_index: 0
+  other_sheets: fail
+
+fingerprint:
+  title: DEMO ORDERS REPORT
+  header_labels: [Customer Name, Order Date, Amount, Customer ID]
+  header_cols:   [B,             C,          D,      E]
+
+spans:
+  last_col: E
+  multiple_values_in_span: fail_on_data_rows
+
+parsing:
+  empty_string_is_empty: true    # the workbook reader returns '' for blank cells inside the used range
+
+rows:
+  - name: blank
+    kind: noise
+    when: {blank: true}
+  - name: report_title
+    kind: report_title
+    when: {col: B, equals: DEMO ORDERS REPORT}
+  - name: report_date_line
+    kind: report_field
+    when: {col: B, regex: '^Report date:.*$'}
+    captures:
+      - {col: B, regex: '^Report date:\s+(?P<report_date>\d{2}/\d{2}/\d{4})$'}
+  - name: column_header
+    kind: column_header
+    repeats: false
+    when: {matches_header: true}
+  - name: region_header
+    kind: block_start
+    level: region
+    when: {col: B, regex: '^Region:.*$'}
+    captures:
+      - {col: B, regex: '^Region:\s+(?P<region>\S.*)$'}
+  - name: region_total
+    kind: totals
+    level: region
+    when:
+      all:
+        - {col: B, equals: Region total}
+        - {col: C, regex: '^\d+ orders?$'}
+  - name: end_of_report
+    kind: noise
+    when: {col: B, equals: End of report}
+  - name: order_row
+    kind: data
+    when:
+      all:
+        - {col: B, type: text}
+        - {col: C, type: nonempty}
+        - {col: D, type: nonempty}
+        - {col: E, type: nonempty}
+
+context:
+  levels:
+    - name: region
+      key: [region]
+      start_rule: region_header
+      continuation: none
+
+output:
+  columns:                        # names come from the EDL; the chains do the transformation
+    - name: CUSTOMER_NAME
+      source: {span: Customer Name}
+      convert: {use: customer_name_std}
+      validate: {required: true}
+    - name: ORDER_DATE
+      source: {span: Order Date}
+      convert: {use: order_date_std}
+      validate: {required: true}
+    - name: AMOUNT
+      source: {span: Amount}
+      convert: {use: amount_std}
+      validate: {required: true}
+    - name: CUSTOMER_ID
+      source: {span: Customer ID}
+      convert: {use: customer_id_std}
+      validate: {required: true}
+
+csv:
+  encoding: utf-8
+  bom: true
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header: [CUSTOMER_NAME, ORDER_DATE, AMOUNT, CUSTOMER_ID]
+  pad_to_lines: null
+
+feeds:
+  - name: orders
+    filename_regex: '^Demo_Orders_Report_\d{8}\.xlsx$'
+    output_filename:
+      template: 'Demo_Orders_{report_date}.csv'
+      vars:
+        report_date: {field: report_date, parse: '%m/%d/%Y', format: '%Y%m%d'}
+
+references:
+  dir: demo/reference/Demo Client 1
+  files:
+    - {source: Demo_Orders_Report_20260115.xlsx, reference: Demo_Orders_20260115.csv, role: golden, expect: identical}
+
+checks:
+  - name: required_values_present
+    kind: required_fields
+    fields: [CUSTOMER_NAME, ORDER_DATE, AMOUNT, CUSTOMER_ID]
+
+dropped:
+  - name: report_context
+    reason: Report date and region are read for the file name and the blocks; the target format has no such columns.
+    covers: {fields: [report_date, region]}

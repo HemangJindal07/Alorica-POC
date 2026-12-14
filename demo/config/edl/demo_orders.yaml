@@ -1,0 +1,65 @@
+# Target CSV format (EDL) shared by both demo clients. Synthetic.
+edl_schema_version: 1
+identity:
+  name: demo_orders
+  client: demo
+  clients: [demo_client_1, demo_client_2]     # the clients whose layouts may write this format
+  report: Demo orders (any source layout)
+  version: 1
+  status: confirmed
+  source_of_truth: synthetic demo (demo/make_demo.py)
+  confirmed_by: Demo client
+  confirmed_on: '2026-01-10'
+output:
+  granularity: one_csv_per_source_file
+file:
+  name_pattern: ^Demo_Orders_(?P<date>\d{8})\.csv$
+  name_example: Demo_Orders_20260115.csv
+  name_date: {group: date, format: '%Y%m%d', meaning: report or export date}
+  encoding: utf-8
+  bom: true
+  delimiter: ','
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header_row: true
+  blank_rows: none
+  padding: none
+columns:
+  - name: CUSTOMER_NAME
+    type: text
+    case: upper
+    required: true
+    example: JANE DOE
+    description: Customer name in capitals, single spaces, no leading or trailing spaces.
+    source: the customer name column of the source report
+  - name: ORDER_DATE
+    type: date
+    format: '%Y-%m-%d'
+    format_human: YYYY-MM-DD
+    required: true
+    example: '2026-01-15'
+    description: Order date.
+    source: the order date column (text in several formats, or an Excel date)
+  - name: AMOUNT
+    type: number
+    decimals: 2
+    rounding: half_up        # ties away from zero; required for a number conversion (no default)
+    required: true
+    example: '1250.00'
+    description: Order amount, plain decimal with 2 decimals; negative for refunds.
+    source: the amount column (currency symbols, thousands separators and parentheses removed)
+  - name: CUSTOMER_ID
+    type: id
+    required: true
+    example: CUST-0001
+    description: Standard customer ID.
+    source: the legacy customer code, mapped with the demo_customer_ids table
+rows:
+  represents: One order.
+  excluded: []
+checks:
+  business: []
+  uniqueness_key:
+    columns: [CUSTOMER_ID, ORDER_DATE, AMOUNT]
+    scope: per_file

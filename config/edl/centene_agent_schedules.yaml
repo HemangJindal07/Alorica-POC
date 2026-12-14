@@ -1,0 +1,159 @@
+# EDL template centene_agent_schedules: the client's target CSV for NICE Agent Schedules (daily).
+# Derived from the data by scripts/derive_edl.py; see docs/edl/derivation_report.md.
+# status inferred until the client confirms (confirmed_by / confirmed_on).
+edl_schema_version: 1
+identity:
+  name: centene_agent_schedules
+  client: centene
+  report: NICE Agent Schedules (daily)
+  version: 2                     # v2: the four time columns in 24-hour HH:mm (v1, 12-hour: history/)
+  status: inferred
+  source_of_truth: inferred from the analysts' final CSVs (Centene_Schedules_20261123.csv, Centene_Schedules_20261124.csv,
+    Centene_Schedules_20261125.csv) and our certified outputs of the same files (21458 + 21458 data rows)
+  confirmed_by: null
+  confirmed_on: null
+output:
+  granularity: one_csv_per_source_file
+file:
+  name_pattern: ^Centene_Schedules_(?P<date>\d{8})\.csv$
+  name_example: Centene_Schedules_20260115.csv
+  name_date:
+    group: date
+    format: '%Y%m%d'
+    meaning: the date in the source file's name (Centene_Schedules_YYYYMMDD.xlsx), as YYYYMMDD
+  encoding: utf-8
+  bom: true
+  delimiter: ','
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header_row: true
+  blank_rows: none
+  padding: none
+columns:
+- name: Date
+  type: date
+  format: '%m/%d/%y'
+  format_human: MM/DD/YY
+  required: true
+  observed:
+    pattern:
+      rule: ^\d{2}/\d{2}/\d{2}$
+      words: written as 99/99/99 (9 = digit, [9] = optional digit)
+      on_violation: null
+  example: 01/15/26
+  description: Date of the shift.
+  source: report column 'Date'; written on the first row of each agent block and repeated on its other rows
+- name: Agent ID
+  type: id
+  required: true
+  observed:
+    pattern:
+      rule: ^\d{3,6}$
+      words: 3 to 6 digits
+      on_violation: null
+  example: '12345'
+  description: Agent ID (digits).
+  source: the 'Agent:' line of each agent block
+- name: Agent Name
+  type: text
+  required: true
+  observed:
+    pattern:
+      rule: ^ \S(.*\S)?$
+      words: exactly one leading space, no trailing spaces
+      on_violation: null
+  example: ' Doe, Jane'
+  description: Agent name as written after the ID in the report; keeps its one leading space.
+  source: the 'Agent:' line of each agent block
+- name: Schedule Start
+  type: time
+  format: '%H:%M'
+  format_human: HH:mm (24-hour)
+  required: true
+  observed:
+    pattern:
+      rule: ^([01]\d|2[0-3]):[0-5]\d$
+      words: written as 99:99, 24-hour (00:00 to 23:59)
+      on_violation: null
+  example: '09:00'
+  description: Shift start time.
+  source: the first report column 'Start'; written on the first row of each agent block and repeated on its other rows
+- name: Schedule End
+  type: time
+  format: '%H:%M'
+  format_human: HH:mm (24-hour)
+  required: true
+  observed:
+    pattern:
+      rule: ^([01]\d|2[0-3]):[0-5]\d$
+      words: written as 99:99, 24-hour (00:00 to 23:59)
+      on_violation: null
+  example: '17:30'
+  description: Shift end time (earlier than the start = ends the next day).
+  source: the first report column 'End'; written on the first row of each agent block and repeated on its other rows
+- name: Activity
+  type: text
+  required: true
+  observed:
+    pattern:
+      rule: ^\S(.*\S)?$
+      words: no leading or trailing spaces
+      on_violation: null
+    allowed_values:
+      values_file: local/centene_agent_schedules.values.yaml
+      count: 28
+      on_violation: null
+  example: Example Activity
+  description: Scheduled activity.
+  source: report column 'Scheduled Activity'
+- name: Actual Start
+  type: time
+  format: '%H:%M'
+  format_human: HH:mm (24-hour)
+  required: true
+  observed:
+    pattern:
+      rule: ^([01]\d|2[0-3]):[0-5]\d$
+      words: written as 99:99, 24-hour (00:00 to 23:59)
+      on_violation: null
+  example: '09:00'
+  description: Activity start time.
+  source: the second report column 'Start'
+- name: Actual End
+  type: time
+  format: '%H:%M'
+  format_human: HH:mm (24-hour)
+  required: true
+  observed:
+    pattern:
+      rule: ^([01]\d|2[0-3]):[0-5]\d$
+      words: written as 99:99, 24-hour (00:00 to 23:59)
+      on_violation: null
+  example: '10:15'
+  description: Activity end time (earlier than the start = overnight).
+  source: the second report column 'End'
+rows:
+  represents: One scheduled activity of one agent (one activity line under the agent's shift). Days off are not rows.
+  excluded:
+  - name: day_off
+    reason: The reference has no rows for days off (Start = "Off"); an agent whose only row is a day off has no CSV rows.
+    detect:
+      column: Schedule Start
+      equals: 'Off'
+  - name: orphan_agent_header
+    reason: Repeated Agent headers with no rows under them (page breaks); their values are carried by the agent's real block.
+    detect: null
+checks:
+  business:
+  - name: activity_times_in_order
+    description: Actual End is after Actual Start, or earlier only when the activity runs overnight (checked on the report;
+      equal times are reported as warnings).
+    spec_check_kind: time_order
+  uniqueness_key:
+    columns:
+    - Agent ID
+    - Activity
+    - Actual Start
+    - Actual End
+    scope: per_file

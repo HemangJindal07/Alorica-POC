@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pre-commit data guard: refuse to commit client data.
+# Blocks staged spreadsheet/CSV files outside tests/fixtures/, and anything
+# under the client-data folders, even if someone used `git add -f`.
+# Install: sh scripts/install-hooks.sh
+
+blocked=$(git diff --cached --name-only --diff-filter=ACMR | grep -iE \
+  '(\.(xlsx|xls|xlsm|csv)$)|(^(Raw|Processed|reference|source|output|golden|scratch)/)' \
+  | grep -vE '^tests/fixtures/')
+
+if [ -n "$blocked" ]; then
+  echo "pre-commit: BLOCKED. These staged files look like client data:" >&2
+  echo "$blocked" | sed 's/^/  /' >&2
+  echo "Unstage them with: git restore --staged <file>" >&2
+  echo "Synthetic test data belongs in tests/fixtures/." >&2
+  exit 1
+fi
+exit 0

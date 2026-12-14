@@ -1,0 +1,9 @@
+# Reusable conversion chain (synthetic demo).
+name: customer_id_std
+description: 'Legacy customer codes mapped to standard IDs; an unknown code fails the file.'
+chain:
+  - map:
+      table: demo_customer_ids
+      version: 1
+      key: [trim, upper]
+      on_unmapped: fail

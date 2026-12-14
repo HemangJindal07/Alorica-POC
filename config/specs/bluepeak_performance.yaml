@@ -1,0 +1,318 @@
+# Drafted by the Layout Builder rules path (status draft): review and approve on the dashboard.
+schema_version: 1
+name: bluepeak_performance
+version: 1
+status: approved
+approval: {approved_by: "hemang", approved_on: '2026-12-13', edl_version: 1, via: "dashboard", role: sample, reviewed: true}
+description: Drafted by the Layout Builder rules path (no AI) from the client's EDL and 1 sample file(s). Every mapping, exclusion
+  and dropped item needs review.
+notes:
+- Drafted by code (rules path), compiled by code; never auto-approved.
+source:
+  producer: unknown (drafted)
+  sheet_index: 0
+  other_sheets: fail
+fingerprint:
+  title: BLUEPEAK SUPPORT SERVICES
+  header_labels:
+  - Emp No
+  - Agent Name
+  - Shift Date
+  - Calls Handled
+  - Sales
+  - Status
+  header_cols:
+  - A
+  - B
+  - C
+  - D
+  - E
+  - G
+spans:
+  last_col: G
+  multiple_values_in_span: fail_on_data_rows
+parsing:
+  empty_string_is_empty: true
+  date_only_cell_is_midnight: true
+rows:
+- name: r_blank
+  kind: noise
+  when:
+    blank: true
+- name: r_report_title
+  kind: report_title
+  when:
+    col: A
+    equals: BLUEPEAK SUPPORT SERVICES
+- name: r_report_site
+  kind: report_field
+  when:
+    all:
+    - col: A
+      regex: ^Site:.*$
+    - col: E
+      regex: ^Run\ Date:.*$
+  captures:
+  - col: A
+    regex: ^Site:\s*(?P<fld_site>.*?)\s*$
+  - col: E
+    regex: ^Run\ Date:\s*(?P<fld_run_date_id>\S+)\s*(?P<fld_run_date_text>.*?)\s*$
+- name: r_report_period
+  kind: report_field
+  when:
+    col: A
+    regex: ^Period:.*$
+  captures:
+  - col: A
+    regex: ^Period:\s*(?P<fld_period>.*?)\s*$
+- name: r_noise_a
+  kind: noise
+  when:
+    col: A
+    regex: ^(?:Agent\ Daily\ Performance\ Summary|Confidential\ \-\ for\ internal\ use\ only|Generated\ by\ WFM\ Reporting\
+      v4\.2).*$
+- name: r_column_header
+  kind: column_header
+  repeats: true
+  when:
+    matches_header: true
+- name: r_lvl_team_header
+  kind: block_start
+  when:
+    col: A
+    regex: ^Team:.*$
+  captures:
+  - col: A
+    regex: ^Team:\s*(?P<fld_team>.*?)\s*$
+  level: lvl_team
+- name: r_lvl_team_team_lead_line
+  kind: block_field
+  when:
+    col: A
+    regex: ^Team\ Lead:.*$
+  captures:
+  - col: A
+    regex: ^Team\ Lead:\s*(?P<fld_team_lead>.*?)\s*$
+  level: lvl_team
+- name: r_totals_1
+  kind: totals
+  when:
+    all:
+    - col: A
+      regex: ^Team\ Total.*$
+    - col: F
+      type: nonempty
+    - col: D
+      type: number
+  level: lvl_team
+- name: r_totals_2
+  kind: totals
+  when:
+    all:
+    - col: A
+      regex: ^Site\ Total.*$
+    - col: F
+      type: nonempty
+    - col: D
+      type: number
+  level: report
+- name: r_data_row
+  kind: data
+  when:
+    all:
+    - col: A
+      type: text
+    - col: B
+      type: text
+    - col: G
+      type: text
+context:
+  levels:
+  - name: lvl_team
+    key:
+    - fld_team
+    start_rule: r_lvl_team_header
+    continuation: none
+output:
+  columns:
+  - name: REPORT_DATE
+    source:
+      span: Shift Date
+    convert:
+    - date:
+        input:
+        - '%m/%d/%Y'
+        - '%d-%b-%Y'
+        output: '%Y-%m-%d'
+        excel_date: true
+    validate:
+      required: true
+      strptime: '%Y-%m-%d'
+  - name: SITE
+    source:
+      field: fld_site
+    convert: passthrough
+    validate:
+      required: true
+  - name: TEAM
+    source:
+      field: fld_team
+    convert:
+    - trim
+    - collapse_spaces
+    - upper
+    validate:
+      required: true
+  - name: EMPLOYEE_ID
+    source:
+      span: Emp No
+    convert: passthrough
+    validate:
+      required: true
+  - name: AGENT_NAME
+    source:
+      span: Agent Name
+    convert:
+    - trim
+    - collapse_spaces
+    - upper
+    validate:
+      required: true
+  - name: CALLS_HANDLED
+    source:
+      span: Calls Handled
+    convert:
+    - number:
+        decimals: 0
+        thousands: ','
+        decimal_point: .
+    validate:
+      required: true
+  - name: SALES_AMOUNT
+    source:
+      span: Sales
+    convert:
+    - number:
+        decimals: 2
+        currency:
+        - $
+        - USD
+        thousands: ','
+        decimal_point: .
+        parentheses_negative: true
+    validate:
+      required: true
+  - name: AGENT_STATUS
+    source:
+      span: Status
+    convert:
+    - map:
+        table: bluepeak_status_codes
+        version: 1
+        key:
+        - trim
+        - upper
+        on_unmapped: fail
+    validate:
+      required: true
+csv:
+  encoding: utf-8
+  bom: false
+  line_ending: lf
+  final_newline: true
+  quoting: minimal
+  header:
+  - REPORT_DATE
+  - SITE
+  - TEAM
+  - EMPLOYEE_ID
+  - AGENT_NAME
+  - CALLS_HANDLED
+  - SALES_AMOUNT
+  - AGENT_STATUS
+  pad_to_lines: null
+feeds:
+- name: performance
+  filename_regex: ^Bluepeak_Performance_\d{8}\.xlsx$
+  output_filename:
+    template: Bluepeak_Agent_Performance_{report_date}.csv
+    vars:
+      report_date:
+        field: fld_period
+        parse: '%d %b %Y'
+        format: '%Y%m%d'
+references:
+  dir: null
+  files: []
+dropped:
+- name: drop_fields_1
+  reason: not in the client's EDL
+  covers:
+    fields:
+    - fld_period
+    - fld_run_date_id
+    - fld_run_date_text
+    - fld_team_lead
+checks:
+- name: chk_block_totals_1
+  kind: block_totals
+  totals_rule: r_totals_1
+  level: lvl_team
+  sum:
+  - Calls Handled#1
+  - Sales#1
+  include_excluded: &id001 []
+  tolerance: 0.01
+  origin: edl_business_check
+- name: chk_block_totals_2
+  kind: block_totals
+  totals_rule: r_totals_2
+  level: report
+  sum:
+  - Calls Handled#1
+  - Sales#1
+  include_excluded: *id001
+  tolerance: 1.0e-09
+  origin: edl_business_check
+- name: chk_required_fields_3
+  kind: required_fields
+  fields:
+  - REPORT_DATE
+  - SITE
+  - TEAM
+  - EMPLOYEE_ID
+  - AGENT_NAME
+  - CALLS_HANDLED
+  - SALES_AMOUNT
+  - AGENT_STATUS
+  origin: edl_business_check
+- name: chk_report_date_consistency_4
+  kind: report_date_consistency
+  report_date: fld_period
+  report_date_format: '%d %b %Y'
+  data_date: REPORT_DATE
+  data_date_format:
+  - '%m/%d/%Y'
+  - '%d-%b-%Y'
+  origin: edl_business_check
+- name: chk_team_blocks_are_distinct
+  kind: distinct_keys
+  level: lvl_team
+edl: bluepeak_agent_daily_performance
+clients:
+- bluepeak
+drafted_by:
+  path: rules
+  by: layout-builder
+  at: '2026-12-13T23:09:37'
+  edl: bluepeak_agent_daily_performance
+  edl_version: 1
+  samples:
+  - Bluepeak_Performance_20261205.xlsx
+  left_out: []
+  result: config/builder/bluepeak_performance/v1/result.json
+  layout_change: null
+  test_run:
+    Bluepeak_Performance_20261205.xlsx: pass
+  revision: 1
+  revision_reason: null

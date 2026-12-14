@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Clients (clients.yaml)",
+  "description": "Which input folder belongs to which client (batch runner, src/batch/discover.py and sources.py) and which EDL each of the client's files is converted into (feeds; Layout Builder, src/builder/feeds.py). Every client is described only by configuration.",
+  "type": "object",
+  "required": ["clients"],
+  "properties": {
+    "output_root": {"type": "string"},
+    "input": {"type": "object"},
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "folder_regex"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "folder_regex": {"type": "string", "description": "Must fully match the input folder path relative to the run root."},
+          "source": {"type": "string"},
+          "display_name": {"type": "string"},
+          "landing_folder": {"type": "string"},
+          "feeds": {
+            "type": "array",
+            "description": "Which EDL a file of this client is converted into, by file name. file_regex must FULLY match the source file name; edl names <clients.yaml folder>/edl/<edl>.yaml, and that EDL must list this client (identity.client or identity.clients). Two feeds of one client must not match the same file names.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "file_regex", "edl"],
+              "properties": {
+                "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+                "file_regex": {"type": "string", "minLength": 1},
+                "edl": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

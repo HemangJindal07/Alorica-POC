@@ -1,0 +1,25 @@
+# Reviewed allow-list for the data-safety scan (tests/test_data_safety.py::test_no_client_names_or_ids_in_repo_files).
+#
+# The scan builds a list of names and IDs from the local client files and fails if any of them appears in a file that
+# could be committed. Some technical values in the code also happen to occur in client data. Such a value is listed
+# here, with where it appears and why it is not client data.
+#
+# Rules (enforced by the test):
+# - A listed token is allowed ONLY in the files under `where`. Anywhere else it is still a hit. The scan itself is
+#   not loosened.
+# - Each `where` file must still contain the token. A stale entry fails the test and must be removed.
+# - Every entry needs a reason. Never list a client name, an agent or customer ID, or any other client value here.
+#   This file holds technical constants only, and a person reviews each entry before it is added.
+
+entries:
+  - token: "16384"
+    reason: >-
+      2^14. Two technical limits: the Excel column limit (column XFD = 16384), which caps column ranges in the
+      reader, and the default context window (num_ctx) of the local LLM used for drafting layouts. It is not an ID.
+      It is listed because a later client export happens to contain the same number.
+    where:
+      - {file: src/converter/reader.py, context: "column-range cap: min(hi, 16384), the Excel column limit"}
+      - {file: config/settings.yaml, context: "ai drafting options: num_ctx: 16384"}
+      - {file: src/ai/ollama_client.py, context: "default argument num_ctx: int = 16384"}
+      - {file: src/ai/draft.py, context: "default num_ctx (dataclass field and request option)"}
+      - {file: docs/PLAN.md, context: "AI drafting section: options {temperature: 0, seed: 42, num_ctx: 16384}"}

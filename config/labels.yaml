@@ -1,0 +1,9 @@
+# Names shown in the dashboard. Display only: nothing here changes recognition, conversion, approval or file names.
+# A client or layout that is not listed is shown with a name made from its identifier.
+clients:
+  ally: Ally
+  centene: Centene
+layouts:
+  nice_agent_schedules: Agent schedules (NICE)
+  verint_activity_rollup: Activity rollup (Verint)
+  verint_schedule_by_agent: Schedule by agent (Verint)

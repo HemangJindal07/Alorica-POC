@@ -1,0 +1,8 @@
+# Reusable conversion chain (synthetic demo).
+name: order_date_std
+description: 'Order dates: strict text formats or a real Excel date, written YYYY-MM-DD.'
+chain:
+  - date:
+      input: ['%d-%b-%Y', '%Y/%m/%d', '%m/%d/%Y']   # never both %d/%m and %m/%d
+      excel_date: true
+      output: '%Y-%m-%d'

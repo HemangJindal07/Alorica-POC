@@ -1,0 +1,115 @@
+# Demo Client 2: plain order export (synthetic). Different column labels AND order than Client 1.
+schema_version: 1
+name: demo_order_export
+edl: demo_orders
+clients: [demo_client_2]
+version: 1
+status: approved
+approval: {approved_by: "hemang", approved_on: '2026-12-11', edl_version: 1, via: "dashboard"}
+description: One CSV row per table row. Same target format and the same conversion chains as Client 1.
+
+source:
+  producer: Synthetic demo export
+  sheet_index: 0
+  other_sheets: fail
+
+fingerprint:
+  title: ORDER EXPORT
+  header_labels: [Cust ID, Order Total, Client, Date of Order]
+  header_cols:   [A,       B,           C,      D]
+
+spans:
+  last_col: D
+  multiple_values_in_span: fail_on_data_rows
+
+parsing:
+  empty_string_is_empty: true    # the workbook reader returns '' for blank cells inside the used range
+
+rows:
+  - name: blank
+    kind: noise
+    when: {blank: true}
+  - name: export_title
+    kind: block_start
+    level: export
+    when: {col: A, equals: ORDER EXPORT}
+    captures:
+      - {col: A, regex: '^(?P<export_title>ORDER EXPORT)$'}
+  - name: exported_line
+    kind: report_field
+    when: {col: A, regex: '^Exported:.*$'}
+    captures:
+      - {col: A, regex: '^Exported:\s+(?P<export_date>\d{2}/\d{2}/\d{4})$'}
+  - name: column_header
+    kind: column_header
+    repeats: false
+    when: {matches_header: true}
+  - name: row_count_footer
+    kind: noise
+    when: {col: A, regex: '^Rows: \d+$'}
+  - name: order_row
+    kind: data
+    when:
+      all:
+        - {col: A, type: nonempty}
+        - {col: B, type: nonempty}
+        - {col: C, type: text}
+        - {col: D, type: nonempty}
+
+context:
+  levels:
+    - name: export
+      key: ['#ordinal']
+      start_rule: export_title
+      continuation: none
+
+output:
+  columns:                        # names come from the EDL; the chains do the transformation
+    - name: CUSTOMER_NAME
+      source: {span: Client}
+      convert: {use: customer_name_std}
+      validate: {required: true}
+    - name: ORDER_DATE
+      source: {span: Date of Order}
+      convert: {use: order_date_std}
+      validate: {required: true}
+    - name: AMOUNT
+      source: {span: Order Total}
+      convert: {use: amount_std}
+      validate: {required: true}
+    - name: CUSTOMER_ID
+      source: {span: Cust ID}
+      convert: {use: customer_id_std}
+      validate: {required: true}
+
+csv:
+  encoding: utf-8
+  bom: true
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header: [CUSTOMER_NAME, ORDER_DATE, AMOUNT, CUSTOMER_ID]
+  pad_to_lines: null
+
+feeds:
+  - name: orders
+    filename_regex: '^Demo_Order_Export_\d{8}\.xlsx$'
+    output_filename:
+      template: 'Demo_Orders_{export_date}.csv'
+      vars:
+        export_date: {field: export_date, parse: '%m/%d/%Y', format: '%Y%m%d'}
+
+references:
+  dir: demo/reference/Demo Client 2
+  files:
+    - {source: Demo_Order_Export_20260115.xlsx, reference: Demo_Orders_20260115.csv, role: golden, expect: identical}
+
+checks:
+  - name: required_values_present
+    kind: required_fields
+    fields: [CUSTOMER_NAME, ORDER_DATE, AMOUNT, CUSTOMER_ID]
+
+dropped:
+  - name: export_context
+    reason: The export title and date are read for the blocks and the file name; the target format has no such columns.
+    covers: {fields: [export_title, export_date]}

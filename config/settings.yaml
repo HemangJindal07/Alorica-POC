@@ -1,0 +1,42 @@
+# Converter settings. Paths are relative to the project root.
+# This file holds no client data and no secrets.
+
+paths:
+  input_root: Raw            # read-only: the converter never writes here
+  reference_root: reference  # client analyst CSVs (client data, git-ignored)
+  output_root: output        # CSVs, source maps, certificates (git-ignored)
+
+# Paths that must be git-ignored. `doctor` probes each one with `git check-ignore`.
+data_paths:
+  - Raw/
+  - Processed/
+  - reference/
+  - source/
+  - output/
+  - golden/
+  - scratch/
+
+ollama:
+  url: http://127.0.0.1:11434   # must be loopback: client data never leaves this machine
+  model: qwen3:14b
+  think: false                  # qwen3 thinking mode; off by default for speed
+  options:
+    temperature: 0
+    seed: 42
+    num_ctx: 16384
+  request_timeout_s: 600        # spec drafting calls (Step 6): later attempts carry more context
+  health_timeout_s: 3           # doctor / health check
+
+batch:
+  workers: null                 # null = min(cpu_count - 1, 4)
+  settle_seconds: 30            # skip files modified in the last N seconds (still being copied)
+  timeout_s: 600                # per-file limit; a file that exceeds it fails with reason timeout
+  lock_max_age_s: 21600         # a lock from ANOTHER host is taken over only when older than this
+  # Memory grows with file size (~7 MB per 1,000 rows, docs/performance.md). Large files run alone:
+  large_file_rows: 100000       # above this many rows: large-file lane (one at a time, after the normal files)
+  large_file_bytes: 20000000    # ... or above this file size (20 MB)
+  hard_limit_rows: 500000       # above this: failed (too_large), never converted
+
+builder:                        # Layout Builder in the background (LB-5)
+  after_run: true               # start `cli layout-build --pending` (detached) after every run
+  nice: 10                      # lower CPU priority than runs

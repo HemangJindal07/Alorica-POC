@@ -1,0 +1,7 @@
+# Reusable conversion chain (synthetic demo).
+name: customer_name_std
+description: 'Customer names: trimmed, single spaces, capitals.'
+chain:
+  - trim
+  - collapse_spaces
+  - upper

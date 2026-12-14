@@ -1,0 +1,587 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EDL template (the client's target CSV contract)",
+  "description": "What the client's data lake expects for one report: file rules, ordered columns with formats, row rules and business checks. Independent of how the CSV is produced: a layout spec links to an EDL template and must produce exactly this. Every rule is STRUCTURAL (columns, order, file rules, required, the type parses, excluded rows, business checks, uniqueness) or OBSERVED (derived only from sample data: exact pattern, number range, allowed values). While the template is inferred, observed rules only warn; once confirmed, each observed rule says on_violation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "edl_schema_version",
+    "identity",
+    "output",
+    "file",
+    "columns",
+    "rows",
+    "checks"
+  ],
+  "properties": {
+    "edl_schema_version": {
+      "const": 1
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "client",
+        "report",
+        "version",
+        "status",
+        "source_of_truth",
+        "confirmed_by",
+        "confirmed_on"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "client": {
+          "type": "string"
+        },
+        "report": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "enum": [
+            "inferred",
+            "confirmed"
+          ]
+        },
+        "source_of_truth": {
+          "type": "string"
+        },
+        "confirmed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmed_on": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "clients": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "The clients (clients.yaml names) this EDL applies to; default [client]. A layout may link to this EDL only for these clients."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "granularity"
+      ],
+      "properties": {
+        "granularity": {
+          "enum": [
+            "one_csv_per_source_file",
+            "merged_per_period"
+          ]
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name_pattern",
+        "name_date",
+        "encoding",
+        "bom",
+        "delimiter",
+        "line_ending",
+        "final_newline",
+        "quoting",
+        "header_row",
+        "blank_rows",
+        "padding"
+      ],
+      "properties": {
+        "name_pattern": {
+          "type": "string",
+          "description": "Regex the whole file name must match; may hold a named group 'date'."
+        },
+        "name_example": {
+          "type": "string",
+          "description": "A synthetic example file name."
+        },
+        "file_name_rule": {
+          "enum": [
+            "warn",
+            "strict"
+          ],
+          "default": "warn",
+          "description": "How a source file-name date outside the report's own date range is treated by a report_date_consistency check: warn (default: a warning on the certificate) or strict (the file fails)."
+        },
+        "name_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "group",
+                "format",
+                "meaning"
+              ],
+              "properties": {
+                "group": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                },
+                "meaning": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "encoding": {
+          "enum": [
+            "utf-8"
+          ]
+        },
+        "bom": {
+          "type": "boolean"
+        },
+        "delimiter": {
+          "enum": [
+            ","
+          ]
+        },
+        "line_ending": {
+          "enum": [
+            "crlf",
+            "lf"
+          ]
+        },
+        "final_newline": {
+          "type": "boolean"
+        },
+        "quoting": {
+          "enum": [
+            "minimal"
+          ]
+        },
+        "header_row": {
+          "type": "boolean"
+        },
+        "blank_rows": {
+          "enum": [
+            "none"
+          ]
+        },
+        "padding": {
+          "enum": [
+            "none"
+          ]
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type",
+          "required",
+          "description",
+          "source"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "text",
+              "date",
+              "time",
+              "number",
+              "id"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "description": "date/time: strptime pattern every value must parse with (structural)."
+          },
+          "format_human": {
+            "type": "string",
+            "description": "The format as people write it, e.g. MM/DD/YYYY or h:mm AM/PM."
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "example": {
+            "type": "string",
+            "description": "A SYNTHETIC example value (never client data)."
+          },
+          "description": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the value comes from in the report, in plain words."
+          },
+          "observed": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Rules derived only from the sample data. Inferred template: violations are warnings. Confirmed: on_violation.",
+            "properties": {
+              "pattern": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rule",
+                  "on_violation"
+                ],
+                "properties": {
+                  "rule": {
+                    "type": "string"
+                  },
+                  "words": {
+                    "type": "string"
+                  },
+                  "on_violation": {
+                    "enum": [
+                      "warn",
+                      "fail",
+                      null
+                    ],
+                    "description": "Used once the template is confirmed (null while inferred: warning)."
+                  }
+                }
+              },
+              "number": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rule",
+                  "on_violation"
+                ],
+                "properties": {
+                  "rule": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "min": {
+                        "type": "number"
+                      },
+                      "max": {
+                        "type": "number"
+                      },
+                      "max_chars": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "max_decimals": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  "on_violation": {
+                    "enum": [
+                      "warn",
+                      "fail",
+                      null
+                    ],
+                    "description": "Used once the template is confirmed (null while inferred: warning)."
+                  }
+                }
+              },
+              "allowed_values": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "values_file",
+                  "count",
+                  "on_violation"
+                ],
+                "properties": {
+                  "values_file": {
+                    "type": "string",
+                    "description": "Relative to the template's folder; git-ignored (client vocabulary)."
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "on_violation": {
+                    "enum": [
+                      "warn",
+                      "fail",
+                      null
+                    ],
+                    "description": "Used once the template is confirmed (null while inferred: warning)."
+                  }
+                }
+              }
+            }
+          },
+          "decimals": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "description": "number: exactly this many decimals, plain decimal (optional minus, no thousands separators, no exponent). Structural rule."
+          },
+          "rounding": {
+            "enum": [
+              "half_up",
+              "half_even",
+              "half_ceiling"
+            ],
+            "description": "number: how a conversion chain rounds to 'decimals'. half_up = ties away from zero (-12.345 -> -12.35), half_even = ties to the even digit, half_ceiling = ties toward +infinity (-12.345 -> -12.34). Required for a column filled by a number conversion; no default."
+          },
+          "case": {
+            "enum": [
+              "upper",
+              "lower"
+            ],
+            "description": "text/id: every value is in this case. Structural rule."
+          },
+          "mapping_table": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "description": "Name of the mapping table (mappings/<name>.csv, header source,target) that turns this column's source values into its allowed codes. Named in the client EDL workbook; the layout's conversion chain uses it."
+          }
+        }
+      }
+    },
+    "rows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "represents",
+        "excluded"
+      ],
+      "properties": {
+        "represents": {
+          "type": "string"
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "reason",
+              "detect"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "detect": {
+                "description": "How such a row would look in the CSV (null: cannot appear in the CSV by construction).",
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "column",
+                      "equals"
+                    ],
+                    "properties": {
+                      "column": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "business",
+        "uniqueness_key"
+      ],
+      "properties": {
+        "business": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "description",
+              "spec_check_kind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "spec_check_kind": {
+                "enum": [
+                  "block_totals",
+                  "row_sum",
+                  "time_order",
+                  "text_totals",
+                  "distinct_keys",
+                  "required_fields",
+                  "report_date_consistency"
+                ],
+                "description": "The linked spec must run a check of this kind on the source report."
+              },
+              "tolerance": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Allowed difference for a totals or sum check (e.g. 0.01); exact (1e-9) when not given."
+              }
+            }
+          }
+        },
+        "uniqueness_key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "columns",
+                "scope"
+              ],
+              "properties": {
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "scope": {
+                  "enum": [
+                    "per_file"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "uniqueness_note": {
+          "type": "string"
+        }
+      }
+    },
+    "derivation": {
+      "type": "object",
+      "description": "How this template was derived (counts only, no values). Informational.",
+      "additionalProperties": true
+    },
+    "records": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What happens to a data row with a record-level problem (a required value empty, a value not in a mapping table, a value a conversion chain cannot read). A client decision. Absent: fail_file.",
+      "required": [
+        "on_invalid_record"
+      ],
+      "properties": {
+        "on_invalid_record": {
+          "enum": [
+            "fail_file",
+            "quarantine"
+          ],
+          "description": "fail_file (default): the whole file fails. quarantine: the row goes to <csv stem>.exceptions.csv and the good rows are published (published_with_exceptions)."
+        },
+        "max_exception_share": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "With quarantine: above this share of quarantined data rows the whole file fails (e.g. 0.05)."
+        }
+      },
+      "if": {
+        "properties": {
+          "on_invalid_record": {
+            "const": "quarantine"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "on_invalid_record",
+          "max_exception_share"
+        ]
+      }
+    },
+    "cleansing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Use case 6, UC6-4: automatic (default) publishes a passing file at once; per_file holds it in awaiting_cleansing/ until an analyst approves its cleansing (Cleansing page or cli approve-cleansing).",
+      "properties": {
+        "approval": {
+          "enum": [
+            "automatic",
+            "per_file"
+          ]
+        }
+      }
+    },
+    "open_items": {
+      "type": "array",
+      "description": "Written by cli edl-import: what the client EDL workbook said that could not be translated (free-text rules, unknown check kinds, missing required fields). An EDL with open items cannot be loaded or linked to a layout until every item is resolved and this list is removed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "where",
+          "item"
+        ],
+        "properties": {
+          "where": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string",
+            "description": "The EDL field the item leaves unset, as a path (e.g. columns/2/description)."
+          }
+        }
+      }
+    }
+  }
+}

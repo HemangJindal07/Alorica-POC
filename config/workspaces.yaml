@@ -1,0 +1,21 @@
+# Dashboard workspaces (Transformation section). Chosen in the sidebar; paths are relative to the project root.
+# Every action the dashboard starts passes these to the CLI (--clients --specs --out --source --settle).
+# Environment variables TRANSFORM_CLIENTS / _SPECS / _OUT / _SETTLE still override them (tests).
+default: real
+workspaces:
+  real:
+    label: Real
+    clients: config/clients.yaml
+    specs: config/specs
+    output: Processed                 # the approved outputs live here
+    source: raw_folder                # Raw/<client folder> (Ally, Centene); landing_raw later
+    settle: null                      # null: config/settings.yaml (30 s)
+    demo: false
+  demo:
+    label: Demo (synthetic)
+    clients: demo/config/clients.yaml
+    specs: demo/config/specs
+    output: demo/output
+    source: landing_raw               # demo/landing/<client>/raw, as ingestion leaves files
+    settle: 0                         # demo files were just written
+    demo: true                        # shows the Demo controls page

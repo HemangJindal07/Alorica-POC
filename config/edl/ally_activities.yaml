@@ -1,0 +1,124 @@
+# EDL template ally_activities: the client's target CSV for Verint Employee Activity Roll Up (daily activities).
+# Derived from the data by scripts/derive_edl.py; see docs/edl/derivation_report.md.
+# status inferred until the client confirms (confirmed_by / confirmed_on).
+edl_schema_version: 1
+identity:
+  name: ally_activities
+  client: ally
+  report: Verint Employee Activity Roll Up (daily activities)
+  version: 1
+  status: inferred
+  source_of_truth: inferred from the analysts' final CSVs (Ally Verint Export for Activities_20261123.csv, Ally Verint Export
+    for Activities_20261124.csv) and our certified outputs of the same files (5763 + 5763 data rows)
+  confirmed_by: null
+  confirmed_on: null
+output:
+  granularity: one_csv_per_source_file
+file:
+  name_pattern: ^Ally Verint Export for Activities_(?P<date>\d{8})\.csv$
+  name_example: Ally Verint Export for Activities_20260115.csv
+  name_date:
+    group: date
+    format: '%Y%m%d'
+    meaning: 'the report day (the report''s From: date), as YYYYMMDD'
+  encoding: utf-8
+  bom: true
+  delimiter: ','
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header_row: true
+  blank_rows: none
+  padding: none
+columns:
+- name: Date
+  type: date
+  format: '%m/%d/%Y'
+  format_human: MM/DD/YYYY
+  required: true
+  observed:
+    pattern:
+      rule: ^\d{2}/\d{2}/\d{4}$
+      words: written as 99/99/9999 (9 = digit, [9] = optional digit)
+      on_violation: null
+  example: 01/15/2026
+  description: Report day.
+  source: the 'From:' line (report header)
+- name: Name
+  type: text
+  required: true
+  observed:
+    pattern:
+      rule: ^\S(.*\S)?$
+      words: no leading or trailing spaces
+      on_violation: null
+  example: Doe, Jane
+  description: Employee name as written in the report (Last, First).
+  source: the 'Employee:' line of each employee block
+- name: Agent ID
+  type: id
+  required: true
+  observed:
+    pattern:
+      rule: ^[0-9A-Z]{6}$
+      words: '6 characters: digits and capital letters'
+      on_violation: null
+  example: JDOE01
+  description: Employee login ID.
+  source: the 'ID:' line of each employee block
+- name: Activity
+  type: text
+  required: true
+  observed:
+    pattern:
+      rule: ^\S(.*\S)?$
+      words: no leading or trailing spaces
+      on_violation: null
+    allowed_values:
+      values_file: local/ally_activities.values.yaml
+      count: 19
+      on_violation: null
+  example: Example Activity
+  description: Activity name as written in the report.
+  source: report column 'Activity'
+- name: Duration
+  type: number
+  required: true
+  observed:
+    pattern:
+      rule: ^\d+(\.\d+)?$
+      words: plain decimal number (digits, optional decimal point; no sign, no exponent)
+      on_violation: null
+    number:
+      rule:
+        min: 0
+        max_chars: 11
+        max_decimals: 9
+      on_violation: null
+  example: '1.25'
+  description: Total time on the activity in hours, as Excel displays it (General format, up to 11 characters).
+  source: report column 'Total Time (Hours)'
+rows:
+  represents: 'One activity of one employee on the report day (one activity line of the report). Rows are in report order:
+    employee by employee, activities in report order.'
+  excluded:
+  - name: records_merge_activity
+    reason: The reference leaves out every Records Merge Activity row (client to confirm, Q20); the block totals still include
+      them.
+    detect:
+      column: Activity
+      equals: Records Merge Activity
+checks:
+  business:
+  - name: durations_add_up_to_report_totals
+    description: 'Per employee, the activity hours (including the excluded Records Merge Activity rows) add up to the report''s
+      Totals: line for Paid, Unpaid and Total time.'
+    spec_check_kind: block_totals
+  - name: paid_plus_unpaid_equals_total
+    description: On every activity line of the report, Paid + Unpaid = Total time.
+    spec_check_kind: row_sum
+  uniqueness_key:
+    columns:
+    - Agent ID
+    - Activity
+    scope: per_file

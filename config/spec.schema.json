@@ -1,0 +1,1838 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/alorica-poc/spec.schema.json",
+  "title": "Layout spec",
+  "description": "One spec per layout family. Declares how a report-style workbook is read (row rules, spans, context), what is written (output columns, CSV bytes) and which checks prove it. Cross-references (names, fields, spans, levels) are checked by src/converter/spec.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "version",
+    "status",
+    "approval",
+    "source",
+    "fingerprint",
+    "spans",
+    "rows",
+    "context",
+    "output",
+    "csv",
+    "feeds",
+    "references",
+    "checks",
+    "dropped"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "blocked",
+        "approved",
+        "retired"
+      ]
+    },
+    "clients": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.-]+$"
+      },
+      "description": "The clients (clients.yaml names) this layout applies to. A file is recognised only by a layout listed for its client; without this list a layout matches no client's files in batch runs."
+    },
+    "inherits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layout",
+        "version"
+      ],
+      "properties": {
+        "layout": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "Reuse another layout's reading rules (everything except name, version, status, approval, clients, edl, blocked_by, description, notes, references, drafted_by). The parent's version is pinned: when the parent changes, this layout needs a new version (and its own approval)."
+    },
+    "blocked_by": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/open_item"
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approved_by",
+        "approved_on"
+      ],
+      "properties": {
+        "approved_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approved_on": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "edl_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "EDL version the approval covers; a different EDL version means re-approval."
+        },
+        "via": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How the approval was given, e.g. 'dashboard' (absent: the command line)."
+        },
+        "role": {
+          "enum": [
+            "golden",
+            "sample"
+          ],
+          "description": "What the approval rests on: golden references reproduced IDENTICAL (golden, the default), or, with no golden reference, sample files that PASSED with no layout problem and an approver who reviewed the output (sample)."
+        },
+        "reviewed": {
+          "type": "boolean",
+          "description": "The approver confirmed 'I have reviewed the output' (required with role sample)."
+        }
+      }
+    },
+    "description": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "producer",
+        "sheet_index",
+        "other_sheets"
+      ],
+      "properties": {
+        "producer": {
+          "type": "string"
+        },
+        "sheet_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_sheets": {
+          "enum": [
+            "fail",
+            "ignore"
+          ]
+        }
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "header_labels",
+        "header_cols"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "header_labels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "header_cols": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/col"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "spans": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "last_col",
+        "multiple_values_in_span"
+      ],
+      "properties": {
+        "last_col": {
+          "$ref": "#/$defs/col"
+        },
+        "multiple_values_in_span": {
+          "const": "fail_on_data_rows"
+        }
+      }
+    },
+    "parsing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date_only_cell_is_midnight": {
+          "type": "boolean"
+        },
+        "empty_string_is_empty": {
+          "type": "boolean"
+        }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/row_rule"
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "levels"
+      ],
+      "properties": {
+        "levels": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/level"
+          }
+        }
+      }
+    },
+    "output": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "columns"
+          ],
+          "properties": {
+            "columns": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/out_column"
+              }
+            },
+            "record_keys": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "Output columns that identify a row for a person (e.g. agent or customer ID and date). Their source values are written next to each record-level exception in <csv>.exceptions.csv (client data, like the CSV)."
+            }
+          }
+        }
+      ]
+    },
+    "cleansing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Use case 6, UC6-4: automatic (default) publishes a passing file at once; per_file holds it in awaiting_cleansing/ until an analyst approves its cleansing (Cleansing page or cli approve-cleansing).",
+      "properties": {
+        "approval": {
+          "enum": [
+            "automatic",
+            "per_file"
+          ]
+        }
+      }
+    },
+    "csv": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/csv"
+        }
+      ]
+    },
+    "feeds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/feed"
+      }
+    },
+    "references": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dir",
+        "files"
+      ],
+      "properties": {
+        "dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference_file"
+          }
+        },
+        "declared_changes": {
+          "type": "array",
+          "description": "Output columns whose values intentionally differ from the golden references: reference_match passes only if every other column is identical and each listed column equals the reference value converted by the column's own declared conversion chain (validator's implementation).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "reason"
+            ],
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 5
+              }
+            }
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "dropped": {
+      "type": "array",
+      "description": "Source values deliberately NOT written to the CSV, each named, with what it covers and why. The validator classifies every non-empty cell as mapped, structure or dropped_by_design; anything else is a leftover.",
+      "items": {
+        "$ref": "#/$defs/dropped_entry"
+      }
+    },
+    "drafted_by": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model",
+            "model_digest",
+            "prompt_sha256",
+            "at",
+            "mode",
+            "attempts"
+          ],
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "model_digest": {
+              "type": "string"
+            },
+            "prompt_sha256": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            },
+            "mode": {
+              "enum": [
+                "reference",
+                "proposal"
+              ]
+            },
+            "attempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "by",
+            "at",
+            "edl",
+            "edl_version",
+            "samples",
+            "result"
+          ],
+          "properties": {
+            "path": {
+              "const": "rules"
+            },
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            },
+            "edl": {
+              "type": "string"
+            },
+            "edl_version": {
+              "type": "integer"
+            },
+            "samples": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "left_out": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "result": {
+              "type": "string",
+              "description": "The builder's result.json (row types, mapping, chains, checks, test run per sample file), relative to the project."
+            },
+            "layout_change": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "'layout change vs <layout> vN' when this version replaces an earlier one."
+            },
+            "test_run": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "pass",
+                  "data problem",
+                  "file problem",
+                  "layout problem"
+                ]
+              },
+              "description": "Outcome per sample file."
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Draft revision: 1 when first written; +1 each time the builder revises the draft (a held file revealed a layout problem or a value the chains could not convert). A revision resets any earlier review."
+            },
+            "revision_reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the builder revised the draft (shown on the Approve and Layout Builder pages)."
+            }
+          }
+        }
+      ],
+      "description": "Who drafted the layout: the AI path (model, prompt, attempts) or the Layout Builder rules path (path: rules)."
+    },
+    "edl": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Name of the EDL template (config/edl/<name>.yaml) this spec must produce. Required for approval."
+    },
+    "retired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "on"
+      ],
+      "properties": {
+        "by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "on": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "replaced_by_version": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "description": "Set by a person (cli layout-retire / dashboard): this version no longer matches any file. Older versions of a layout stay in use until retired."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "blocked"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "blocked_by"
+        ],
+        "properties": {
+          "blocked_by": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "output": {
+            "type": "object"
+          },
+          "csv": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "approved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "approval": {
+            "properties": {
+              "approved_by": {
+                "type": "string",
+                "minLength": 1
+              },
+              "approved_on": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "retired"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "retired"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "col": {
+      "type": "string",
+      "pattern": "^[A-Z]{1,3}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "open_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question",
+        "item"
+      ],
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        }
+      }
+    },
+    "cell_condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "col"
+      ],
+      "minProperties": 2,
+      "properties": {
+        "col": {
+          "$ref": "#/$defs/col"
+        },
+        "equals": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "number",
+            "datetime",
+            "datetime_or_date",
+            "nonempty",
+            "empty"
+          ]
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "all"
+          ],
+          "properties": {
+            "all": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/cell_condition"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "blank"
+          ],
+          "properties": {
+            "blank": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "matches_header"
+          ],
+          "properties": {
+            "matches_header": {
+              "const": true
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/cell_condition"
+        }
+      ]
+    },
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "col",
+        "regex"
+      ],
+      "properties": {
+        "col": {
+          "$ref": "#/$defs/col"
+        },
+        "regex": {
+          "type": "string"
+        }
+      }
+    },
+    "row_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "when"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "kind": {
+          "enum": [
+            "noise",
+            "report_title",
+            "report_field",
+            "section_start",
+            "column_header",
+            "block_start",
+            "block_field",
+            "exclude",
+            "totals",
+            "data"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/condition"
+        },
+        "captures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capture"
+          }
+        },
+        "level": {
+          "$ref": "#/$defs/name"
+        },
+        "repeats": {
+          "type": "boolean"
+        },
+        "data_like": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "report_field",
+                  "block_start",
+                  "block_field"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "captures"
+            ],
+            "properties": {
+              "captures": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "block_start",
+                  "block_field",
+                  "totals"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "level"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "column_header"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "repeats"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "exclude"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "data_like"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "report_field",
+                    "block_start",
+                    "block_field",
+                    "totals",
+                    "section_start"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "captures"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "level": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "key",
+        "start_rule",
+        "continuation"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "key": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "Captured field names, or the single token '#ordinal' (1..n in file order, e.g. report sections)."
+        },
+        "start_rule": {
+          "$ref": "#/$defs/name"
+        },
+        "continuation": {
+          "enum": [
+            "none",
+            "adjacent_same_key"
+          ]
+        },
+        "orphan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "action"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/name"
+            },
+            "action": {
+              "const": "exclude_and_count"
+            }
+          }
+        }
+      }
+    },
+    "source_ref": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "span"
+          ],
+          "properties": {
+            "span": {
+              "type": "string"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field"
+          ],
+          "properties": {
+            "field": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "convert": {
+      "oneOf": [
+        {
+          "const": "passthrough"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "excel_general"
+          ],
+          "properties": {
+            "excel_general": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "max_chars",
+                "fail_on_unverified_branch"
+              ],
+              "properties": {
+                "max_chars": {
+                  "const": 11
+                },
+                "fail_on_unverified_branch": {
+                  "const": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strftime"
+          ],
+          "properties": {
+            "strftime": {
+              "type": "string",
+              "minLength": 2,
+              "description": "Real Excel date/time (a date alone = midnight) written with this pattern. Lossless only if it includes every unit present in the source (e.g. seconds)."
+            }
+          }
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/chain_step"
+          },
+          "description": "Conversion chain: steps applied in order."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "use"
+          ],
+          "properties": {
+            "use": {
+              "$ref": "#/$defs/name"
+            }
+          },
+          "description": "A named chain from the conversions/ folder next to the specs folder."
+        }
+      ]
+    },
+    "validate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "strptime": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "string"
+        }
+      }
+    },
+    "out_column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source",
+        "convert"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/source_ref"
+        },
+        "fill_down": {
+          "$ref": "#/$defs/name"
+        },
+        "convert": {
+          "$ref": "#/$defs/convert"
+        },
+        "validate": {
+          "$ref": "#/$defs/validate"
+        }
+      }
+    },
+    "csv": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encoding",
+        "bom",
+        "line_ending",
+        "final_newline",
+        "quoting",
+        "header",
+        "pad_to_lines"
+      ],
+      "properties": {
+        "encoding": {
+          "const": "utf-8"
+        },
+        "bom": {
+          "type": "boolean"
+        },
+        "line_ending": {
+          "enum": [
+            "crlf",
+            "lf"
+          ]
+        },
+        "final_newline": {
+          "type": "boolean"
+        },
+        "quoting": {
+          "const": "minimal"
+        },
+        "header": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "pad_to_lines": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "feed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "filename_regex",
+        "output_filename"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "filename_regex": {
+          "type": "string"
+        },
+        "output_filename": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "template"
+              ],
+              "properties": {
+                "template": {
+                  "type": "string"
+                },
+                "vars": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "field",
+                      "parse",
+                      "format"
+                    ],
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "parse": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "reference_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "reference",
+        "role",
+        "expect"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "golden",
+            "diagnostic_only"
+          ]
+        },
+        "expect": {
+          "enum": [
+            "identical",
+            "identical_after_trailing_empty_rows",
+            "diagnostic"
+          ]
+        },
+        "trailing_empty_rows": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "kind": {
+          "enum": [
+            "block_totals",
+            "row_sum",
+            "text_totals",
+            "time_order",
+            "distinct_keys",
+            "required_fields",
+            "report_date_consistency"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "default_safety_check",
+            "edl_business_check",
+            "layout"
+          ],
+          "description": "Who asked for the check: a default safety check the Layout Builder adds to every draft, a business check of the client's EDL, or the layout itself."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "block_totals"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "totals_rule",
+              "level",
+              "sum",
+              "include_excluded",
+              "tolerance"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "totals_rule": {
+                "$ref": "#/$defs/name"
+              },
+              "level": {
+                "type": "string",
+                "description": "The level whose blocks the totals rows close, or 'report' for report-level (grand) totals."
+              },
+              "sum": {
+                "type": "array",
+                "minItems": 0,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "include_excluded": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/name"
+                }
+              },
+              "tolerance": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "origin": true,
+              "count": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "span",
+                  "regex"
+                ],
+                "description": "The totals row also states the block's number of data rows (e.g. '3 orders'): the span holding it and a regex whose group 1 is the number.",
+                "properties": {
+                  "span": {
+                    "type": "string"
+                  },
+                  "regex": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "sum": {
+                    "minItems": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "count"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "row_sum"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "terms",
+              "total",
+              "tolerance"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "terms": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "total": {
+                "type": "string"
+              },
+              "tolerance": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "origin": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "text_totals"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "totals_rule",
+              "level",
+              "start",
+              "end",
+              "items",
+              "tolerance"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "totals_rule": {
+                "$ref": "#/$defs/name"
+              },
+              "level": {
+                "$ref": "#/$defs/name"
+              },
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "field",
+                    "where"
+                  ],
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "where": {
+                      "oneOf": [
+                        {
+                          "const": "all"
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "span",
+                            "equals"
+                          ],
+                          "properties": {
+                            "span": {
+                              "type": "string"
+                            },
+                            "equals": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "tolerance": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "origin": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "time_order"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "start",
+              "end",
+              "overnight_ok"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "overnight_ok": {
+                "type": "boolean"
+              },
+              "on_equal": {
+                "enum": [
+                  "warn",
+                  "fail"
+                ],
+                "default": "warn",
+                "description": "End == Start: 'warn' lists it in the convert report and certificate (cell and values); 'fail' fails the file. Unparseable times always fail."
+              },
+              "origin": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "distinct_keys"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "level"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "level": {
+                "$ref": "#/$defs/name"
+              },
+              "origin": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "required_fields"
+              }
+            }
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "fields"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "fields": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "origin": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "report_date_consistency"
+              }
+            }
+          },
+          "then": {
+            "description": "File-level: every section states the same report date range (sections_agree), every data row's date lies in the range of its section, and (optional) the date in the file name lies in the range. Failures name rows only, never values. Single-date variant: report_date (+ report_date_format) instead of a range: every data date equals the report date.",
+            "additionalProperties": false,
+            "required": [
+              "data_date",
+              "data_date_format"
+            ],
+            "properties": {
+              "name": true,
+              "kind": true,
+              "description": true,
+              "range_from": {
+                "type": "string",
+                "description": "Captured report field: first day of the range."
+              },
+              "range_to": {
+                "type": "string",
+                "description": "Captured report field: last day of the range."
+              },
+              "range_format": {
+                "type": "string",
+                "description": "strptime format of the range fields, e.g. %m/%d/%y."
+              },
+              "data_date": {
+                "type": "string",
+                "description": "Output column whose SOURCE value is the row's date."
+              },
+              "data_date_format": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ],
+                "description": "strptime format(s) of the source value when it is text (date cells are used as they are)."
+              },
+              "sections_agree": {
+                "type": "boolean",
+                "default": true
+              },
+              "filename_date_group": {
+                "type": "string",
+                "description": "Named group of the feed's filename_regex holding the file date."
+              },
+              "filename_date_format": {
+                "type": "string"
+              },
+              "origin": true,
+              "report_date": {
+                "type": "string",
+                "description": "Captured report field: the report's single date (single-date variant)."
+              },
+              "report_date_format": {
+                "type": "string"
+              }
+            },
+            "dependentRequired": {
+              "filename_date_group": [
+                "filename_date_format"
+              ]
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "range_from",
+                  "range_to",
+                  "range_format"
+                ],
+                "not": {
+                  "required": [
+                    "report_date"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "report_date",
+                  "report_date_format"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "range_from"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "range_to"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "dropped_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "reason",
+        "covers"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3
+        },
+        "covers": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "spans",
+                "on_rules"
+              ],
+              "properties": {
+                "spans": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "on_rules": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/name"
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fields"
+              ],
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rows"
+              ],
+              "properties": {
+                "rows": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/name"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "chain_step": {
+      "description": "One step of a conversion chain (src/converter/chain.py).",
+      "oneOf": [
+        {
+          "enum": [
+            "trim",
+            "collapse_spaces",
+            "upper",
+            "lower",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "date"
+          ],
+          "properties": {
+            "date": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "output"
+              ],
+              "properties": {
+                "input": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 2
+                  }
+                },
+                "excel_date": {
+                  "type": "boolean"
+                },
+                "output": {
+                  "type": "string",
+                  "minLength": 2
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "number"
+          ],
+          "properties": {
+            "number": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "decimals"
+              ],
+              "properties": {
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "rounding": {
+                  "enum": [
+                    "half_up",
+                    "half_even",
+                    "half_ceiling"
+                  ],
+                  "description": "Optional here: the mode comes from the EDL column (rounding); if written, it must agree."
+                },
+                "currency": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "thousands": {
+                  "enum": [
+                    ",",
+                    ".",
+                    " ",
+                    "'"
+                  ]
+                },
+                "decimal_point": {
+                  "enum": [
+                    ".",
+                    ","
+                  ]
+                },
+                "parentheses_negative": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "map"
+          ],
+          "properties": {
+            "map": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "table",
+                "version",
+                "on_unmapped"
+              ],
+              "properties": {
+                "table": {
+                  "$ref": "#/$defs/name"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "key": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "trim",
+                      "collapse_spaces",
+                      "upper",
+                      "lower"
+                    ]
+                  }
+                },
+                "on_unmapped": {
+                  "enum": [
+                    "fail",
+                    "warn",
+                    "keep"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

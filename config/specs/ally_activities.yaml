@@ -1,0 +1,284 @@
+# Drafted by the Layout Builder rules path (status draft): review and approve on the dashboard.
+schema_version: 1
+name: ally_activities
+version: 1
+status: approved
+approval: {approved_by: "hemang", approved_on: '2026-12-13', edl_version: 1, via: "dashboard", role: sample, reviewed: true}
+description: Drafted by the Layout Builder rules path (no AI) from the client's EDL and 2 sample file(s). Every mapping, exclusion
+  and dropped item needs review.
+notes:
+- Drafted by code (rules path), compiled by code; never auto-approved.
+source:
+  producer: unknown (drafted)
+  sheet_index: 0
+  other_sheets: fail
+fingerprint:
+  title: EMPLOYEE ACTIVITY ROLL UP
+  header_labels:
+  - Activity
+  - Paid Time (Hours)
+  - Unpaid Time (Hours)
+  - Total Time (Hours)
+  header_cols:
+  - B
+  - D
+  - H
+  - I
+spans:
+  last_col: I
+  multiple_values_in_span: fail_on_data_rows
+parsing:
+  empty_string_is_empty: true
+  date_only_cell_is_midnight: true
+rows:
+- name: r_blank
+  kind: noise
+  when:
+    blank: true
+- name: r_report_title
+  kind: report_title
+  when:
+    col: B
+    equals: EMPLOYEE ACTIVITY ROLL UP
+- name: r_report_from
+  kind: report_field
+  when:
+    all:
+    - col: C
+      regex: ^From:.*$
+    - col: G
+      regex: ^Filter\ By:.*$
+  captures:
+  - col: C
+    regex: ^From:\s*(?P<fld_from_date>\d{1,2}/\d{1,2}/\d{2,4})\s*(?P<fld_from_time>\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm])\s*$
+  - col: G
+    regex: ^Filter\ By:\s*(?P<fld_filter_by>.*?)\s*$
+- name: r_report_to
+  kind: report_field
+  when:
+    all:
+    - col: C
+      regex: ^To:.*$
+    - col: G
+      regex: ^Time\ Zone:.*$
+  captures:
+  - col: C
+    regex: ^To:\s*(?P<fld_to_date>\d{1,2}/\d{1,2}/\d{2,4})\s*(?P<fld_to_time>\d{1,2}:\d{2}(?::\d{2})?\s?[AaPp][Mm])\s*$
+  - col: G
+    regex: ^Time\ Zone:\s*(?P<fld_time_zone_id>\S+)\s*(?P<fld_time_zone_text>.*?)\s*$
+- name: r_column_header
+  kind: column_header
+  repeats: false
+  when:
+    matches_header: true
+- name: r_lvl_employee_header
+  kind: block_start
+  when:
+    all:
+    - col: B
+      regex: ^Employee:.*$
+    - col: H
+      regex: ^ID:.*$
+  captures:
+  - col: B
+    regex: ^Employee:\s*(?P<fld_employee>.*?)\s*$
+  - col: H
+    regex: ^ID:\s*(?P<fld_id>\S+)\s*$
+  level: lvl_employee
+- name: r_lvl_employee_supervisor_line
+  kind: block_field
+  when:
+    col: B
+    regex: ^Supervisor:.*$
+  captures:
+  - col: B
+    regex: ^Supervisor:\s*(?P<fld_supervisor>.*?)\s*$
+  level: lvl_employee
+- name: r_totals_1
+  kind: totals
+  when:
+    all:
+    - col: B
+      regex: ^Totals:.*$
+    - col: D
+      type: number
+    - col: H
+      type: number
+    - col: I
+      type: number
+  level: lvl_employee
+- name: r_exclude_records_merge_activity
+  kind: exclude
+  data_like: true
+  description: The reference leaves out every Records Merge Activity row (client to confirm, Q20); the block totals still
+    include them.
+  when:
+    all:
+    - col: B
+      equals: Records Merge Activity
+    - col: D
+      type: number
+    - col: H
+      type: number
+    - col: I
+      type: number
+- name: r_data_row
+  kind: data
+  when:
+    all:
+    - col: B
+      type: text
+    - col: D
+      type: number
+    - col: H
+      type: number
+    - col: I
+      type: number
+context:
+  levels:
+  - name: lvl_employee
+    key:
+    - fld_id
+    start_rule: r_lvl_employee_header
+    continuation: none
+output:
+  columns:
+  - name: Date
+    source:
+      field: fld_from_date
+    convert: passthrough
+    validate:
+      required: true
+      strptime: '%m/%d/%Y'
+  - name: Name
+    source:
+      field: fld_employee
+    convert: passthrough
+    validate:
+      required: true
+  - name: Agent ID
+    source:
+      field: fld_id
+    convert: passthrough
+    validate:
+      required: true
+  - name: Activity
+    source:
+      span: Activity
+    convert: passthrough
+    validate:
+      required: true
+  - name: Duration
+    source:
+      span: Total Time (Hours)
+    convert:
+      excel_general:
+        max_chars: 11
+        fail_on_unverified_branch: true
+    validate:
+      required: true
+csv:
+  encoding: utf-8
+  bom: true
+  line_ending: crlf
+  final_newline: true
+  quoting: minimal
+  header:
+  - Date
+  - Name
+  - Agent ID
+  - Activity
+  - Duration
+  pad_to_lines: null
+feeds:
+- name: activities
+  filename_regex: ^Ally Verint Activities \d{6}\.xlsx$
+  output_filename:
+    template: Ally Verint Export for Activities_{report_date}.csv
+    vars:
+      report_date:
+        field: fld_from_date
+        parse: '%m/%d/%Y'
+        format: '%Y%m%d'
+references:
+  dir: null
+  files: []
+dropped:
+- name: drop_columns_1
+  reason: not in the client's EDL
+  covers:
+    spans:
+    - Paid Time (Hours)#1
+    - Unpaid Time (Hours)#1
+    on_rules:
+    - r_data_row
+- name: drop_fields_1
+  reason: not in the client's EDL
+  covers:
+    fields:
+    - fld_filter_by
+    - fld_from_time
+    - fld_supervisor
+    - fld_time_zone_id
+    - fld_time_zone_text
+    - fld_to_date
+    - fld_to_time
+- name: drop_exclude_records_merge_activity_rows
+  reason: The reference leaves out every Records Merge Activity row (client to confirm, Q20); the block totals still include
+    them.
+  covers:
+    rows:
+    - r_exclude_records_merge_activity
+checks:
+- name: chk_block_totals_1
+  kind: block_totals
+  totals_rule: r_totals_1
+  level: lvl_employee
+  sum:
+  - Paid Time (Hours)#1
+  - Unpaid Time (Hours)#1
+  - Total Time (Hours)#1
+  include_excluded:
+  - r_exclude_records_merge_activity
+  tolerance: 1.0e-09
+  origin: edl_business_check
+- name: chk_row_sum_2
+  kind: row_sum
+  terms:
+  - Paid Time (Hours)#1
+  - Unpaid Time (Hours)#1
+  total: Total Time (Hours)#1
+  tolerance: 1.0e-09
+  origin: edl_business_check
+- name: chk_required_fields_3
+  kind: required_fields
+  fields:
+  - Date
+  - Name
+  - Agent ID
+  - Activity
+  - Duration
+  origin: default_safety_check
+- name: chk_employee_blocks_are_distinct
+  kind: distinct_keys
+  level: lvl_employee
+edl: ally_activities
+clients:
+- ally
+drafted_by:
+  path: rules
+  by: layout-builder
+  at: '2026-12-13T23:09:35'
+  edl: ally_activities
+  edl_version: 1
+  samples:
+  - Ally Verint Activities 112326.xlsx
+  - Ally Verint Activities 112426.xlsx
+  left_out: []
+  result: config/builder/ally_activities/v1/result.json
+  layout_change: null
+  test_run:
+    Ally Verint Activities 112326.xlsx: pass
+    Ally Verint Activities 112426.xlsx: pass
+  revision: 1
+  revision_reason: null

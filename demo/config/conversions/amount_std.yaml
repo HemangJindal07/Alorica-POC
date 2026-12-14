@@ -1,0 +1,10 @@
+# Reusable conversion chain (synthetic demo).
+name: amount_std
+description: 'Amounts: currency and thousands separators removed, (x) is negative, 2 decimals; the rounding mode comes from the EDL column.'
+chain:
+  - number:
+      decimals: 2
+      currency: ['$', 'USD']
+      thousands: ','
+      decimal_point: '.'
+      parentheses_negative: true

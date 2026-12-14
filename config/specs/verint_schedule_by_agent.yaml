@@ -1,0 +1,178 @@
+# F2: Verint "EMPLOYEE SCHEDULE BY AGENT ID" export (Ally Attendance and Ally Schedules files).
+# PARSING is fully specified. OUTPUT (columns, formats, CSV bytes, file naming) and MERGE behaviour are OPEN,
+# so the spec is BLOCKED: the engine refuses to publish with it, but a dry run may parse and check files.
+# The client reference is NOT golden (activity shifted by one row; docs/findings_reference_comparison.md).
+schema_version: 1
+name: verint_schedule_by_agent
+clients: [ally]                      # layouts apply only to their own clients
+version: 1
+status: blocked
+blocked_by:
+  - {question: Q19a/Q10, item: "One CSV per raw file, or one CSV per period merged from Attendance + following Schedules files? If merged: de-dup key and which file wins."}
+  - {question: Q19c, item: "Confirm the one-row activity shift in the reference is an error, so the output keeps each row's own activity."}
+  - {question: Q19d, item: "Confirm the filter: exclude rows whose OWN activity is one of the 15 listed codes? Keep the first activity of each day?"}
+  - {question: Q2/Q3, item: "Output columns and order; date/time format (the reference uses M/D/YY h:mm AM, no seconds; the source has seconds)."}
+  - {question: Q8, item: "CSV bytes and file naming for F2 (the reference uses BOM + CRLF + minimal quoting)."}
+  - {question: Q12/Q13, item: "Name/organisation/ID whitespace (the reference keeps leading/trailing spaces) and the '*' activity prefix."}
+approval: {approved_by: null, approved_on: null}
+description: >-
+  Activity intervals per employee per day. There are three context levels (organization > employee > day),
+  and each new block resets its inner levels. Daily Totals are text and are checked against the rows.
+notes:
+  - "Block-start cells sit inside data spans (Shift: in E, Manager: in I); rows are classified first."
+  - "An employee ID can appear under two organisations within one file, so the employee key is (organization, agent_id)."
+  - "An End time of exactly midnight may be returned as a date without a time by some readers; it means 00:00."
+  - "One source file (Schedules 112526-120126, row 7013) fails daily_totals_match; it needs a waiver to publish (Q9)."
+
+source:
+  producer: Verint (Workforce Management) report export
+  sheet_index: 0
+  other_sheets: fail
+
+fingerprint:
+  title: EMPLOYEE SCHEDULE BY AGENT ID
+  header_labels: [Activity, Start, End, Is Paid, Is Absent, Is Work]
+  header_cols:   [B,        E,     H,   I,       J,         K]
+
+spans:
+  last_col: L                     # spans: B..D | E..G | H | I | J | K..L
+  multiple_values_in_span: fail_on_data_rows
+
+parsing:
+  date_only_cell_is_midnight: true
+  empty_string_is_empty: true
+
+rows:
+  - name: blank
+    kind: noise
+    when: {blank: true}
+  - name: report_title
+    kind: report_title
+    when: {col: B, equals: EMPLOYEE SCHEDULE BY AGENT ID}
+  - name: report_from
+    kind: report_field
+    when: {col: C, regex: '^From:.*$'}
+    captures:
+      - {col: C, regex: '^From:\s+(?P<report_from_date>\d{1,2}/\d{1,2}/\d{4})$'}
+      - {col: G, regex: '^Filter By:\s+(?P<filter_by>.+)$'}
+  - name: report_to
+    kind: report_field
+    when: {col: C, regex: '^To:.*$'}
+    captures:
+      - {col: C, regex: '^To:\s+(?P<report_to_date>\d{1,2}/\d{1,2}/\d{4})$'}
+      - {col: G, regex: '^Source:\s+(?P<schedule_source>.+)$'}
+  - name: day_boundaries
+    kind: report_field
+    when: {col: G, equals: Using Organization Day Boundaries}
+    captures:
+      - {col: G, regex: '^(?P<day_boundaries>Using Organization Day Boundaries)$'}
+  - name: column_header
+    kind: column_header
+    repeats: false
+    when: {matches_header: true}
+  - name: organization_header
+    kind: block_start
+    level: organization
+    when: {col: B, regex: '^Organization:.*$'}
+    captures:
+      - {col: B, regex: '^Organization:\s*(?P<organization>.+?)\s*$'}
+  - name: employee_header
+    kind: block_start
+    level: employee
+    when: {col: B, regex: '^Employee:.*$'}
+    captures:
+      - {col: B, regex: '^Employee:\s*(?P<agent_id>\S+)\s+\((?P<employee_name>.*)\)$'}
+      - {col: E, regex: '^Shift:\s*(?P<shift>.*)$'}
+      - {col: I, regex: '^Manager:\s*(?P<manager>.*)$'}
+  - name: day_header
+    kind: block_start
+    level: day
+    when: {col: B, regex: '^Date:.*$'}
+    captures:
+      - {col: B, regex: '^Date:\s*(?P<day_date>\d{1,2}/\d{1,2}/\d{4})$'}
+      - {col: E, regex: '^From:\s*(?P<day_from>.+?)\s+To:\s*(?P<day_to>.+)$'}
+  - name: daily_totals
+    kind: totals
+    level: day
+    when: {col: B, equals: Daily Totals}
+    captures:
+      - {col: E, regex: '^Paid Hours:\s*(?P<paid_hours>\d+\.\d{2})$'}
+      - {col: H, regex: '^Absent Hours:\s*(?P<absent_hours>\d+\.\d{2})$'}
+      - {col: I, regex: '^Total Hours:\s*(?P<total_hours>\d+\.\d{2})$'}
+  - name: activity_row
+    kind: data
+    when:
+      all:
+        - {col: B, type: text}
+        - {col: E, type: datetime_or_date}      # midnight Start may arrive as a date
+        - {col: H, type: datetime_or_date}      # midnight End may arrive as a date
+        - {col: I, regex: '^(Yes|No)$'}
+        - {col: J, regex: '^(Yes|No)$'}
+        - {col: K, regex: '^(Yes|No)$'}
+
+context:
+  levels:
+    - name: organization
+      key: [organization]
+      start_rule: organization_header
+      continuation: none
+    - name: employee
+      key: [organization, agent_id]
+      start_rule: employee_header
+      continuation: none
+    - name: day
+      key: [day_date]
+      start_rule: day_header
+      continuation: none
+
+output: null                      # OPEN: Q19a/c/d, Q2/Q3, Q12/Q13
+csv: null                         # OPEN: Q8
+
+feeds:
+  - name: attendance
+    filename_regex: '^Ally Verint Attendance (?P<from_mmddyy>\d{6})-(?P<to_mmddyy>\d{6})\.xlsx$'
+    output_filename: null         # OPEN (Q8 / Q19a)
+  - name: schedules
+    filename_regex: '^Ally Verint Schedules (?P<from_mmddyy>\d{6})-(?P<to_mmddyy>\d{6})\.xlsx$'
+    output_filename: null
+
+references:
+  dir: reference/Ally Verint Files Final
+  files:
+    - source: Ally Verint Attendance 111226-112326.xlsx + Ally Verint Schedules 112426-113026.xlsx
+      reference: Ally Verint Export for Attendance_20261123.csv
+      role: diagnostic_only
+      expect: diagnostic
+    - source: Ally Verint Attendance 111326-112426.xlsx + Ally Verint Schedules 112526-120126.xlsx
+      reference: Ally Verint Export for Attendance_20261124.csv
+      role: diagnostic_only
+      expect: diagnostic
+
+dropped: []                       # OPEN with the output (Q19/Q2): while output is null, the validator classifies
+                                  # data and field cells as dropped_by_design under the implicit entry output_blocked.
+
+checks:
+  - name: daily_totals_match
+    kind: text_totals
+    description: The Daily Totals text (2 dp) equals the summed durations of the day's rows.
+    totals_rule: daily_totals
+    level: day
+    start: Start
+    end: End
+    items:
+      - {field: paid_hours,   where: {span: Is Paid, equals: 'Yes'}}
+      - {field: absent_hours, where: {span: Is Absent, equals: 'Yes'}}
+      - {field: total_hours,  where: all}
+    tolerance: 0.005
+  - name: activity_time_order
+    kind: time_order
+    start: Start
+    end: End
+    overnight_ok: false           # real datetimes: End must be after Start
+    on_equal: warn
+  - name: employee_blocks_are_distinct
+    kind: distinct_keys
+    level: employee
+  - name: required_values_present
+    kind: required_fields
+    fields: [agent_id, organization, day_date]

@@ -1,0 +1,122 @@
+# EDL template bluepeak_agent_daily_performance: imported from the client EDL workbook Bluepeak_EDL_canonical.xlsx by cli edl-import.
+# status inferred until the client confirms (cli edl-import --confirmed-by).
+edl_schema_version: 1
+identity:
+  name: bluepeak_agent_daily_performance
+  client: bluepeak
+  report: Agent Daily Performance Summary (WFM Reporting v4.2 export)
+  version: 1
+  status: inferred
+  source_of_truth: the client EDL workbook Bluepeak_EDL_Agent_Daily_Performance.xlsx, translated into the canonical format
+    by an engineer
+  confirmed_by: null
+  confirmed_on: null
+output:
+  granularity: one_csv_per_source_file
+file:
+  name_pattern: ^Bluepeak_Agent_Performance_(?P<date>\d{8})\.csv$
+  name_example: Bluepeak_Agent_Performance_20260115.csv
+  name_date:
+    group: date
+    format: '%Y%m%d'
+    meaning: the report's Period date, as YYYYMMDD
+  encoding: utf-8
+  bom: false
+  delimiter: ','
+  line_ending: lf
+  final_newline: true
+  quoting: minimal
+  header_row: true
+  blank_rows: none
+  padding: none
+columns:
+- name: REPORT_DATE
+  type: date
+  format: '%Y-%m-%d'
+  format_human: YYYY-MM-DD
+  required: true
+  example: '2026-01-15'
+  description: Shift date. The source holds an Excel date or text as DD-Mon-YYYY or MM/DD/YYYY (US).
+  source: report column 'Shift Date' (column C)
+- name: SITE
+  type: text
+  required: true
+  example: Example Site
+  description: 'The site, the text after ''Site: '' as in the report; the same on every row.'
+  source: 'the report header line ''Site: ...'''
+- name: TEAM
+  type: text
+  required: true
+  case: upper
+  example: ALPHA SQUAD
+  description: 'Team of the agent: trimmed, single spaces, upper case; applies to every agent of the group.'
+  source: 'the ''Team: ...'' line above each group'
+- name: EMPLOYEE_ID
+  type: id
+  required: true
+  example: '000123'
+  description: Employee number exactly as in the report (leading zeros kept). A blank value is a bad record (quarantined).
+  source: report column 'Emp No' (column A)
+- name: AGENT_NAME
+  type: text
+  required: true
+  case: upper
+  example: JANE DOE
+  description: 'Agent name: trimmed, single spaces, upper case.'
+  source: report column 'Agent Name' (column B)
+- name: CALLS_HANDLED
+  type: number
+  required: true
+  decimals: 0
+  rounding: half_up
+  example: '1184'
+  description: 'Calls handled: a whole number, digits only (thousands separators removed).'
+  source: report column 'Calls Handled' (column D)
+- name: SALES_AMOUNT
+  type: number
+  required: true
+  decimals: 2
+  rounding: half_up
+  example: '-15.24'
+  description: 'Sales amount: plain decimal with 2 decimals, ''-'' for negatives (''$'', ''USD'' and '','' removed; (x) is
+    negative).'
+  source: report heading 'Sales' (spans columns E:F; the values are in column F)
+- name: AGENT_STATUS
+  type: text
+  required: true
+  case: upper
+  mapping_table: bluepeak_status_codes
+  example: ACTIVE
+  description: 'Status code, one of ACTIVE, ON_LEAVE, TRAINING, TERMINATED: the source code (trimmed, upper case) mapped with
+    the table bluepeak_status_codes. An unknown code is a bad record (quarantined).'
+  source: report column 'Status' (column G)
+rows:
+  represents: One agent on the report day (one agent line of the report). Title, Site/Run Date/Period lines, column headings
+    (also repeated after page breaks), Team and Team Lead lines, Team Total and Site Total rows, blank rows and footer lines
+    are not data rows. Team Lead name and Run Date are not in the CSV.
+  excluded: []
+checks:
+  business:
+  - name: team_totals_match
+    description: Calls Handled and Sales of each team add up to its 'Team Total' row (Sales within 0.01).
+    spec_check_kind: block_totals
+    tolerance: 0.01
+  - name: site_total_matches
+    description: All teams add up to the 'Site Total' row.
+    spec_check_kind: block_totals
+  - name: all_values_present
+    description: All 8 columns filled on every row.
+    spec_check_kind: required_fields
+  - name: report_date_matches
+    description: Every Shift Date equals the report's Period date.
+    spec_check_kind: report_date_consistency
+  uniqueness_key:
+    columns:
+    - EMPLOYEE_ID
+    - REPORT_DATE
+    scope: per_file
+records:
+  on_invalid_record: quarantine
+  max_exception_share: 0.1
+cleansing:
+  approval: automatic

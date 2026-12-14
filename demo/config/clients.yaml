@@ -1,0 +1,18 @@
+# Demo clients (synthetic). Paths are relative to the project root.
+output_root: demo/output
+input:
+  source: landing_raw                 # default: files that passed ingestion's checks (landing/<client>/raw)
+  raw_folder: {root: demo/input}      # Raw/-style: <root>/<folder matching folder_regex>
+  landing_raw: {root: demo/landing}   # <root>/<slug of display_name>/raw (the dashboard's slug rule)
+  ingestion_processed: {enabled: false, root: demo/landing, marker: folder}   # placeholder, not active
+clients:
+  - name: demo_client_1
+    folder_regex: '^Demo Client 1$'
+    display_name: Demo Client 1         # the name given at onboarding -> landing/demo-client-1
+    feeds:                              # which EDL each file is converted into (src/builder/feeds.py)
+      - {name: orders, file_regex: '^Demo_Orders_Report_\d{8}\.xlsx$', edl: demo_orders}
+  - name: demo_client_2
+    folder_regex: '^Demo Client 2$'
+    display_name: Demo Client 2
+    feeds:
+      - {name: orders, file_regex: '^Demo_Order_Export_\d{8}\.xlsx$', edl: demo_orders}

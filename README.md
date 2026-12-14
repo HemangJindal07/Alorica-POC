@@ -47,7 +47,7 @@ Alorica-POC/
 
 ## Getting started
 
-Requires Python 3.10 or newer.
+Requires Python 3.11 or newer (tested on 3.11 and 3.14). Tests: `pytest -m "not real_data"` runs without client data; see [docs/testing.md](docs/testing.md) and [docs/performance.md](docs/performance.md).
 
 ```powershell
 # from the project root

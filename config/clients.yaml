@@ -1,0 +1,32 @@
+# Batch runner: map input folders to clients. `folder_regex` must fully match the folder path
+# relative to the run root (for example "Ally Verint Files Raw"). The feed comes from the matching
+# spec's feeds (by file name). Files in a folder that matches no entry fail with no_client_mapping.
+# `feeds:` (Layout Builder, src/builder/feeds.py; schema config/clients.schema.json): which EDL each of the client's
+# files is converted into, by file name (file_regex must fully match it). Used by the Layout Builder (LB-5: it drafts
+# a layout for files no layout matches); the daily run still picks layouts by fingerprint.
+output_root: output          # later: landing/ (config change only)
+# Input source (src/batch/sources.py; all read-only). `cli run` without a folder uses `source`;
+# `cli run Raw` reads Raw/ as before. Per client: `source:` overrides the source. The landing folder is the
+# one ingestion created at onboarding, landing/<slug of display_name> (same rule as the dashboard; default:
+# the slug of name); `landing_folder:` overrides it.
+input:
+  source: landing_raw                 # files that passed ingestion's checks: landing/<client>/raw
+  raw_folder: {root: Raw}
+  landing_raw: {root: landing}
+  ingestion_processed: {enabled: false, root: landing, marker: folder}   # placeholder until ingestion marks files
+clients:
+  - name: ally
+    source: raw_folder                # for now (Raw/); landing/<slug>/raw later
+    folder_regex: 'Ally Verint Files Raw'
+    feeds:                            # Attendance/Schedules (F2) have no EDL yet: no feed
+      - {name: activities, file_regex: '^Ally Verint Activities \d{6}\.xlsx$', edl: ally_activities}
+  - name: centene
+    source: raw_folder                # for now (Raw/); landing/<slug>/raw later
+    folder_regex: 'Centene_Schedules_Raw_\d{8}'
+    feeds:                            # also re-sent files with a _NN suffix (e.g. ..._20260115_03.xlsx)
+      - {name: schedules, file_regex: '^Centene_Schedules_\d{8}(_\d{2})?\.xlsx$', edl: centene_agent_schedules}
+  - name: bluepeak
+    source: raw_folder                # for now (Raw/); landing/<slug>/raw later
+    folder_regex: 'Bluepeak_(Performance|Support)_Raw'   # Raw/ folder here; the client's pack names it ..._Support_Raw
+    feeds:                            # EDL imported from the canonical workbook (status inferred, LB-4)
+      - {name: performance, file_regex: '^Bluepeak_Performance_\d{8}\.xlsx$', edl: bluepeak_agent_daily_performance}
